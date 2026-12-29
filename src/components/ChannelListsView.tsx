@@ -1,5 +1,6 @@
 import { Calendar, ExternalLink, FileUp, Loader2, Satellite, Search, StopCircle } from 'lucide-react';
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { BUILTIN_CHANNEL_LISTS_CATALOG } from '../lib/offlineCatalog';
 import { sanitizeExternalUrl } from '../lib/utils';
 import type { ChannelListItem, SearchSourceType } from '../types';
 
@@ -41,7 +42,18 @@ function sourceTypeLabel(t?: SearchSourceType): string {
   if (t === 'telegram') return 'تليجرام';
   if (t === 'facebook') return 'فيسبوك';
   if (t === 'forum') return 'منتدى سات';
-  return 'رابط مباشر';
+  return 'بوابة بحث خارجية';
+}
+
+function linkStatusLabel(item: ChannelListItem): { text: string; tone: string } {
+  const hasSafeUrl = Boolean(sanitizeExternalUrl(item.sourceUrl));
+  if (item.linkStatus === 'verified_direct' && hasSafeUrl) {
+    return { text: 'رابط خارجي موثق', tone: 'text-emerald-700 dark:text-emerald-400' };
+  }
+  if (item.linkStatus === 'search_portal' || hasSafeUrl) {
+    return { text: 'بوابة بحث خارجية', tone: 'sat-text-accent' };
+  }
+  return { text: 'لا يوجد رابط تحميل مباشر', tone: 'text-[var(--sat-text-muted)]' };
 }
 
 export const ChannelListsView: React.FC<ChannelListsViewProps> = ({
@@ -59,6 +71,26 @@ export const ChannelListsView: React.FC<ChannelListsViewProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const abortRef = useRef<AbortController | null>(null);
+
+  const offlineCatalogMatches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return BUILTIN_CHANNEL_LISTS_CATALOG.filter((item) => {
+      if (processor !== 'الكل' && !item.processor.toLowerCase().includes(processor.split(' ')[0].toLowerCase())) {
+        return false;
+      }
+      if (listType !== 'الكل' && item.listType !== listType) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        item.brand.toLowerCase().includes(q) ||
+        item.processor.toLowerCase().includes(q) ||
+        item.satellites.toLowerCase().includes(q) ||
+        item.notes.toLowerCase().includes(q)
+      );
+    });
+  }, [query, processor, listType]);
 
   const CACHE_PREFIX = 'satnexus_chlists_cache_';
   const CACHE_TTL = 20 * 60 * 1000;
@@ -189,9 +221,6 @@ export const ChannelListsView: React.FC<ChannelListsViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-extrabold">أحدث ملفات القنوات</h2>
-            <p className="text-xs text-[var(--sat-text-muted)] mt-0.5">
-              ابحث بالذكاء الاصطناعي عن أحدث ملفات قنوات (عربي، متحرك، ثابت، إسلامي) المناسبة لجهازك مع تاريخ التحديث وروابط التحميل الموثوقة.
-            </p>
           </div>
           <button
             type="button"
@@ -398,8 +427,8 @@ export const ChannelListsView: React.FC<ChannelListsViewProps> = ({
                 )}
 
                 <div className="pt-2 border-t border-[var(--sat-border)] flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-[var(--sat-text-muted)]">
-                    {item.isDirectAi ? 'ملخص مباشر داخل التطبيق' : sourceTypeLabel(item.sourceType)}
+                  <span className={`font-semibold ${linkStatusLabel(item).tone}`}>
+                    {linkStatusLabel(item).text}
                   </span>
                   {sanitizeExternalUrl(item.sourceUrl) ? (
                     <a
@@ -408,7 +437,11 @@ export const ChannelListsView: React.FC<ChannelListsViewProps> = ({
                       rel="noopener noreferrer"
                       className="font-bold sat-text-primary inline-flex items-center gap-1 hover:underline"
                     >
-                      <span className="truncate max-w-[180px]">{item.sourceName || 'تحميل الملف'}</span>
+                      <span className="truncate max-w-[180px]">
+                        {item.linkStatus === 'verified_direct'
+                          ? item.sourceName || 'فتح المصدر الموثق'
+                          : item.sourceName || 'فتح بوابة البحث'}
+                      </span>
                       <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                     </a>
                   ) : (
@@ -418,7 +451,7 @@ export const ChannelListsView: React.FC<ChannelListsViewProps> = ({
                       className="font-bold sat-text-primary inline-flex items-center gap-1 hover:underline"
                     >
                       <FileUp className="w-3.5 h-3.5" />
-                      <span>افتح لتعديله بعد التحميل</span>
+                      <span>استيراد ملف لتعديله</span>
                     </button>
                   )}
                 </div>
@@ -428,11 +461,11 @@ export const ChannelListsView: React.FC<ChannelListsViewProps> = ({
         </div>
       )}
 
-      {/* Secondary download links across forums, Telegram & Facebook */}
+      {/* Secondary search portals across forums, Telegram & Facebook */}
       {directLinks.filter((l) => Boolean(sanitizeExternalUrl(l.url))).length > 0 && (
         <div className="sat-card rounded-2xl p-4 space-y-2.5">
           <h3 className="text-xs font-extrabold text-[var(--sat-text-muted)]">
-            روابط تحميل أحدث ملفات القنوات من المنتديات وتليجرام وفيسبوك
+            بوابات البحث الخارجية (منتديات / تليجرام / فيسبوك)
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {directLinks
@@ -458,6 +491,59 @@ export const ChannelListsView: React.FC<ChannelListsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Comprehensive Built-in Offline Channel Lists Database */}
+      <div className="sat-card rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold text-[var(--sat-text)]">
+            قاعدة بيانات ملفات القنوات ({offlineCatalogMatches.length})
+          </h3>
+          <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">يعمل بدون نت</span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          {offlineCatalogMatches.map((item) => (
+            <div
+              key={item.id}
+              className="rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)]/70 p-3 space-y-1.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="text-xs font-extrabold text-[var(--sat-text)]">{item.title}</div>
+                <span className="text-[10px] font-bold text-[var(--sat-primary)] shrink-0 tabular-nums">{item.updatedDate}</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5 text-[10px] font-semibold text-[var(--sat-text-muted)]">
+                <span>{item.brand}</span>
+                <span>·</span>
+                <span>{item.listType}</span>
+                <span>·</span>
+                <span dir="ltr" className="font-mono-data">{item.format}</span>
+              </div>
+              <div className="text-[11px] text-[var(--sat-text-muted)]">{item.satellites}</div>
+              <div className="text-[11px] text-[var(--sat-text)]/80">{item.notes}</div>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={onGoToImport}
+                  className="text-[11px] font-bold sat-text-primary hover:underline cursor-pointer inline-flex items-center gap-1"
+                >
+                  <FileUp className="w-3 h-3" />
+                  استيراد وترتيب
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery(item.brand);
+                    runSearch(item.title, sourceFilter, item.listType);
+                  }}
+                  className="text-[11px] font-bold text-[var(--sat-accent)] hover:underline cursor-pointer inline-flex items-center gap-1"
+                >
+                  <Search className="w-3 h-3" />
+                  أحدث رابط
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 };

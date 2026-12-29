@@ -7,6 +7,9 @@ export type ReceiverProfileId =
   | 'montage'
   | 'starsat'
   | 'enigma2'
+  | 'samsung_tv'
+  | 'lg_tv'
+  | 'sony_tv'
   | 'generic';
 
 export type EncodingOption =
@@ -23,14 +26,22 @@ export type Polarization = 'H' | 'V' | 'L' | 'R';
 
 export type ArabizeDialect = 'egyptian' | 'msa';
 
+export type LinkStatus = 'verified_direct' | 'search_portal' | 'no_link';
+
 export type AppTab =
-  | 'channels'
+  | 'editor'
   | 'satellites'
-  | 'frequencies'
-  | 'channellists'
-  | 'import'
+  | 'devices'
   | 'firmware'
-  | 'biss'
+  | 'arabize'
+  | 'sorting'
+  | 'merge'
+  | 'converter'
+  | 'transfer'
+  | 'duplicates'
+  | 'codes'
+  | 'ai'
+  | 'history'
   | 'owner';
 
 export interface Satellite {
@@ -102,14 +113,26 @@ export interface CustomLinkItem {
 }
 
 export interface NavLabels {
-  channels: string;
+  editor: string;
   satellites: string;
-  frequencies: string;
-  channellists: string;
-  import: string;
+  devices: string;
   firmware: string;
-  biss: string;
+  arabize: string;
+  sorting: string;
+  merge: string;
+  converter: string;
+  transfer: string;
+  duplicates: string;
+  codes: string;
+  ai: string;
+  history: string;
   owner: string;
+  // Backward compat optional keys
+  channels?: string;
+  frequencies?: string;
+  channellists?: string;
+  import?: string;
+  biss?: string;
 }
 
 export interface AppConfig {
@@ -145,16 +168,25 @@ export interface AppConfig {
   enableArabize: boolean;
   enableExportAll: boolean;
   navLabels: NavLabels;
+  mobileNavOrder?: AppTab[];
+  navOrder?: AppTab[];
   customLinks: CustomLinkItem[];
 }
 
 export interface AccessCodeRecord {
   codeHash: string;
+  plainCode?: string;
   mask: string;
   label: string;
   active: boolean;
   expiresAt: string | null;
   deviceId: string;
+  boundIp?: string;
+  lastIp?: string;
+  receiverType?: string;
+  durationDays?: number | null;
+  renewCount?: number;
+  lastRenewedAt?: string | null;
   lastUsedAt: string | null;
   createdAt: string;
   updatedAt: string | null;
@@ -177,6 +209,7 @@ export interface FrequencyItem {
   updatedAt?: string;
   sourceName?: string;
   sourceUrl?: string;
+  linkStatus?: LinkStatus;
   notes?: string;
   isDirectAi?: boolean;
 }
@@ -193,6 +226,7 @@ export interface ChannelListItem {
   features: string[];
   sourceName: string;
   sourceUrl: string;
+  linkStatus?: LinkStatus;
   sourceType?: SearchSourceType;
   notes: string;
   isDirectAi?: boolean;
@@ -208,6 +242,7 @@ export interface FirmwareItem {
   features: string[];
   sourceName: string;
   sourceUrl: string;
+  linkStatus?: LinkStatus;
   sourceType?: SearchSourceType;
   notes: string;
   pinned?: boolean;
@@ -227,6 +262,7 @@ export interface BissKeyItem {
   date: string;
   sourceName: string;
   sourceUrl: string;
+  linkStatus?: LinkStatus;
   sourceType?: SearchSourceType;
   notes: string;
   pinned?: boolean;
@@ -255,6 +291,9 @@ export const RECEIVER_PROFILES: {
   { id: 'montage', label: 'مونتاج (Montage)', hint: 'ملفات .bin و .db' },
   { id: 'starsat', label: 'ستارسات / تايجر / نوڤا', hint: 'قواعد .sdx و .bin و .xml' },
   { id: 'enigma2', label: 'إنيجما 2 (Enigma2)', hint: 'lamedb وباقات .tv / .radio' },
+  { id: 'samsung_tv', label: 'شاشة سامسونج (Samsung)', hint: 'ملفات .scm و XML للقنوات الداخلية' },
+  { id: 'lg_tv', label: 'شاشة إل جي (LG)', hint: 'ملفات .tll / XML / JSON' },
+  { id: 'sony_tv', label: 'شاشة سوني (Sony)', hint: 'ملفات sdb.xml للقنوات' },
   { id: 'generic', label: 'أي ملف عامة', hint: 'CSV / TXT / M3U / JSON / ثنائي' },
 ];
 
@@ -272,7 +311,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   appSubtitle: 'محرر قنوات وأقمار الريسيفر الاحترافي',
   developerName: 'Esmail Galhoum',
   developerChannelName: 'Esmail Galhoum',
-  autoAddDevChannel: true,
+  autoAddDevChannel: false,
   announcement: '',
   showAnnouncement: false,
   maintenanceMode: false,
@@ -300,15 +339,37 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   enableArabize: true,
   enableExportAll: true,
   navLabels: {
-    channels: 'القنوات',
-    satellites: 'الأقمار',
-    frequencies: 'الترددات',
-    channellists: 'ملفات القنوات',
-    import: 'الاستيراد',
-    firmware: 'سوفتات الأجهزة',
-    biss: 'شفرات BISS',
+    editor: 'محرر القنوات',
+    satellites: 'الأقمار والترددات',
+    devices: 'قاعدة الأجهزة',
+    firmware: 'السوفتات وملفات القنوات',
+    arabize: 'التعريب الذكي',
+    sorting: 'الترتيب الموحد',
+    merge: 'دمج الملفات',
+    converter: 'تحويل الصيغ',
+    transfer: 'نقل الأقمار',
+    duplicates: 'القنوات المكررة',
+    codes: 'الأكواد والتشفير',
+    ai: 'مساعد EditSat AI',
+    history: 'سجل التعديلات',
     owner: 'لوحة المالك',
   },
+  mobileNavOrder: ['satellites', 'editor', 'ai', 'devices'],
+  navOrder: [
+    'satellites',
+    'editor',
+    'ai',
+    'devices',
+    'arabize',
+    'sorting',
+    'duplicates',
+    'merge',
+    'converter',
+    'transfer',
+    'firmware',
+    'codes',
+    'history',
+  ],
   customLinks: [],
 };
 
@@ -318,7 +379,8 @@ export const CHANNEL_CATEGORIES = [
   'أطفال',
   'عام',
   'دراما',
-  'أفلام',
+  'أفلام عربية',
+  'أفلام أجنبية',
   'رياضة',
   'وثائقيات',
   'طبخ وأسرة',
@@ -326,3 +388,189 @@ export const CHANNEL_CATEGORIES = [
   'تعليمي',
   'راديو',
 ];
+
+export const RECEIVER_CODE_GROUPS = [
+  'الكل',
+  'Sunplus',
+  'GX',
+  'ALi',
+  'Daki',
+  'Starsat / Tiger',
+  'Enigma2',
+  'Smart TV',
+] as const;
+
+export type ReceiverCodeGroup = (typeof RECEIVER_CODE_GROUPS)[number];
+
+export type UnifiedCategoryKey =
+  | 'religion'
+  | 'news'
+  | 'kids'
+  | 'general'
+  | 'drama'
+  | 'movies_ar'
+  | 'movies_en'
+  | 'sports'
+  | 'docs'
+  | 'cooking'
+  | 'music'
+  | 'radio'
+  | 'other';
+
+export interface SortingCategoryMeta {
+  key: UnifiedCategoryKey;
+  label: string;
+  rangeHint: string;
+}
+
+export const UNIFIED_CATEGORIES: SortingCategoryMeta[] = [
+  { key: 'religion', label: 'دينية وقرآن', rangeHint: '1 – 15' },
+  { key: 'news', label: 'إخبارية', rangeHint: '16 – 30' },
+  { key: 'kids', label: 'أطفال وكرتون', rangeHint: '31 – 45' },
+  { key: 'general', label: 'عامة ومنوعات', rangeHint: '46 – 70' },
+  { key: 'drama', label: 'مسلسلات ودراما', rangeHint: '71 – 100' },
+  { key: 'movies_ar', label: 'أفلام عربية', rangeHint: '101 – 115' },
+  { key: 'movies_en', label: 'أفلام أجنبية', rangeHint: '116 – 130' },
+  { key: 'sports', label: 'رياضية', rangeHint: '131 – 150' },
+  { key: 'docs', label: 'وثائقية وعلمية', rangeHint: '151 – 165' },
+  { key: 'cooking', label: 'طبخ وأسرة', rangeHint: '166 – 175' },
+  { key: 'music', label: 'أغاني وموسيقى', rangeHint: '176+' },
+  { key: 'radio', label: 'راديو', rangeHint: 'بعد التلفزيون' },
+  { key: 'other', label: 'أخرى (تُحفظ دون حذف)', rangeHint: 'النهاية' },
+];
+
+export interface SortingTemplate {
+  id: string;
+  name: string;
+  description: string;
+  targetPlatform: 'all' | 'receiver' | 'samsung_tv' | 'lg_tv' | 'sony_tv';
+  categoriesOrder: UnifiedCategoryKey[];
+  updatedDate: string;
+  isGlobal?: boolean;
+}
+
+export interface EncyclopediaTransponder {
+  frequency: string;
+  polar: 'H' | 'V' | 'L' | 'R';
+  symbolRate: string;
+  fec: string;
+  category: string;
+  status: 'نشط' | 'قديم' | 'تغيير قريب';
+  channels: string[];
+}
+
+export interface SatelliteEncyclopediaEntry {
+  id: string;
+  name: string;
+  arabicName?: string;
+  orbitalPosition: string;
+  coverage: string;
+  transponders: EncyclopediaTransponder[];
+  updatedDate: string;
+  isGlobal?: boolean;
+}
+
+export type DeviceCategory =
+  | 'رسيفر ساتلايت'
+  | 'سيت توب بوكس'
+  | 'سمارت تي في'
+  | 'سات فيندر'
+  | 'ملفات دامب وفلاش';
+
+export interface DeviceEncyclopediaEntry {
+  id: string;
+  brand: string;
+  model: string;
+  normalizedModel?: string;
+  category: DeviceCategory;
+  era: 'SD' | 'HD' | '4K' | 'Smart';
+  chipset: string;
+  system: string;
+  supportedFormats: string[];
+  latestFirmware?: string;
+  releaseDate?: string;
+  changelog?: string;
+  updateInstructions?: string;
+  secretMenuCode?: string;
+  sourceUrl?: string;
+  notes: string;
+  isGlobal?: boolean;
+}
+
+export interface EncryptionGuideEntry {
+  id: string;
+  title: string;
+  system: string;
+  receiverBrand: string;
+  remoteCombo: string;
+  steps: string;
+  notes?: string;
+  updatedDate: string;
+  isGlobal?: boolean;
+}
+
+export interface DuplicateGroup {
+  id: string;
+  reason: 'exact_name' | 'same_tp_sid' | 'fuzzy_name';
+  reasonLabel: string;
+  keyLabel: string;
+  channels: Channel[];
+  suggestedKeepId: string;
+}
+
+export interface WorkspaceSnapshot {
+  id: string;
+  label: string;
+  timestamp: string;
+  satellites: Satellite[];
+  channels: Channel[];
+}
+
+export interface HistoryLogEntry {
+  id: string;
+  timestamp: string;
+  action: string;
+  details: string;
+  fileName?: string;
+  channelCount: number;
+  satelliteCount: number;
+  canRestore?: boolean;
+}
+
+export type ConvertibleFormat =
+  | 'original'
+  | 'xml'
+  | 'csv'
+  | 'txt'
+  | 'm3u'
+  | 'json'
+  | 'enigma2_tv'
+  | 'enigma2_lamedb'
+  | 'samsung_xml'
+  | 'lg_xml'
+  | 'lg_json'
+  | 'sony_sdb_xml';
+
+export interface ConversionReport {
+  sourceFormat: string;
+  targetFormat: string;
+  exportedCount: number;
+  satellitesCount: number;
+  convertedFields: string[];
+  unconvertedWarnings: string[];
+  binaryPatched: boolean;
+}
+
+export interface FileDiagnostics {
+  detectedFormat: string;
+  channelCount: number;
+  tvCount: number;
+  radioCount: number;
+  satelliteCount: number;
+  uniqueTpCount: number;
+  missingTpCount: number;
+  duplicateNameCount: number;
+  emptyNameCount: number;
+  mojibakeCount: number;
+  issues: string[];
+}

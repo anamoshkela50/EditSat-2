@@ -264,9 +264,25 @@ function buildDirectSearchLinks(
   return all;
 }
 
+type LinkStatus = 'verified_direct' | 'search_portal' | 'no_link';
+
+function computeLinkStatus(url: string | undefined): LinkStatus {
+  const safe = sanitizeSafeUrl(url);
+  if (!safe) return 'no_link';
+  try {
+    const parsed = new URL(safe);
+    if (parsed.hostname.includes('google.com') && parsed.pathname.startsWith('/search')) {
+      return 'search_portal';
+    }
+    return 'verified_direct';
+  } catch {
+    return 'no_link';
+  }
+}
+
 async function runWithFallback<T>(
   fn: (model: string) => Promise<T>,
-  models = ['gemini-3.5-flash-lite', 'gemini-helium']
+  models = ['gemini-helium', 'gemini-3.5-flash-lite']
 ): Promise<T> {
   let lastError: unknown;
   for (let m = 0; m < models.length; m++) {
@@ -416,7 +432,7 @@ async function startServer() {
           model,
           system_instruction: `أنت خبير متخصص في أسماء قنوات الستلايت العربية والعالمية. عرّب أسماء القنوات بوضوح وبأسلوب مألوف لمشاهدي الرسيفر العربي. قاعدة إلزامية للاختصارات والحروف الإنجليزية: قم بتعريب كل حرف إنجليزي منفرداً بنطقه العربي مع مسافات بين الحروف، مثل: CN → سي ان، CNN → سي ان ان، BBC → بي بي سي، MBC → ام بي سي، DMC → دي ام سي، CBC → سي بي سي، LBC → ال بي سي، OTV → او تي في، MTV → ام تي في، NTV → ان تي في، OSN → او اس ان، SSC → اس اس سي، TRT → تي ار تي، RT → ار تي، DW → دي دبليو، CNBC → سي ان بي سي، HBO → اتش بي او، TNT → تي ان تي، PNC → بي ان سي، GTV → جي تي في، KTV → كي تي في. أرجع فقط كائن JSON يربط كل اسم أصلي بنفسه حرفياً بالاسم المعرّب الواضح بدون رموز أو شرح إضافي. احتفظ بالأرقام ووسوم الجودة مثل HD أو FHD أو UHD أو 4K إن وجدت.`,
           input: JSON.stringify({ channels: missing }),
-          generation_config: { thinking_level: 'minimal' },
+          ...(model === 'gemini-helium' ? {} : { generation_config: { thinking_level: 'minimal' } }),
           response_format: {
             type: 'text',
             mime_type: 'application/json',
@@ -572,6 +588,7 @@ JSON فقط:
                     updatedAt: String(item.updatedAt || '').slice(0, 40),
                     sourceName: srcName,
                     sourceUrl: verifiedUrl,
+                    linkStatus: computeLinkStatus(verifiedUrl),
                     notes: String(item.notes || '').slice(0, 200),
                     isDirectAi: false,
                   };
@@ -675,6 +692,7 @@ JSON فقط:
                     updatedAt: String(item.updatedAt || '').slice(0, 40),
                     sourceName: 'استخراج مباشر بالذكاء الاصطناعي',
                     sourceUrl: '',
+                    linkStatus: 'no_link' as LinkStatus,
                     notes: String(item.notes || '').slice(0, 200),
                     isDirectAi: true,
                   };
@@ -788,8 +806,9 @@ JSON فقط:
                   const direct = await resolveDirectUrl(item.sourceUrl);
                   const verifiedUrl = direct || citations[idx]?.url || '';
                   const srcName = String(
-                    item.sourceName || citations[idx]?.title || (verifiedUrl ? 'مصدر مباشر' : 'استخراج ذكي')
+                    item.sourceName || citations[idx]?.title || (verifiedUrl ? 'مصدر خارجي موثق' : 'بيانات مرجعية — لا يوجد رابط مباشر')
                   ).slice(0, 100);
+                  const linkStatus = computeLinkStatus(verifiedUrl);
                 return {
                   id: `fw_${Date.now().toString(36)}_${idx}`,
                   title: String(item.title || `${query} — تحديث ${idx + 1}`).slice(0, 180),
@@ -802,6 +821,7 @@ JSON فقط:
                     : [],
                   sourceName: srcName,
                   sourceUrl: verifiedUrl,
+                  linkStatus,
                   sourceType: classifySourceType(verifiedUrl, srcName),
                   notes: String(item.notes || '').slice(0, 300),
                   isDirectAi: false,
@@ -892,8 +912,9 @@ JSON فقط:
                 features: Array.isArray(item.features)
                   ? item.features.filter(Boolean).map((f) => String(f).slice(0, 120)).slice(0, 5)
                   : [],
-                sourceName: 'ملخص ذكي مباشر',
+                sourceName: 'ملخص مواصفات ذكي (بدون رابط تحميل)',
                 sourceUrl: '',
+                linkStatus: 'no_link' as LinkStatus,
                 sourceType: 'web' as const,
                 notes: String(item.notes || '').slice(0, 300),
                 isDirectAi: true,
@@ -905,7 +926,7 @@ JSON فقط:
                   sources: [],
                   directLinks,
                   tip: String(parsed.tip || '').slice(0, 320),
-                  notice: 'تم عرض تفاصيل السوفت والتحديث مباشرة — ولتحميل الملف نفسه اختر أحد الروابط الموثوقة بالأسفل.',
+                  notice: 'لا يتوفر رابط تحميل مباشر لهذا الملخص. راجع بيانات التوافق، ثم استخدم بوابات البحث الخارجية أدناه للعثور على الملف الأصلي.',
                 };
                 setSearchCache(cacheKey, payload);
                 return payload;
@@ -919,7 +940,7 @@ JSON فقط:
             items: [],
             sources: [],
             directLinks,
-            notice: 'تم تجهيز روابط التحميل المباشرة من المنتديات وتليجرام وفيسبوك.',
+            notice: 'لم يُعثر على رابط تحميل مباشر مؤكد. تم تجهيز بوابات بحث خارجية في المنتديات وتليجرام وفيسبوك.',
           };
         })().finally(() => {
           inFlightSearches.delete(cacheKey);
@@ -1029,6 +1050,7 @@ JSON فقط:
                     date: String(item.date || '').slice(0, 40),
                     sourceName: srcName,
                     sourceUrl: verifiedUrl,
+                    linkStatus: computeLinkStatus(verifiedUrl),
                     sourceType: classifySourceType(verifiedUrl, srcName),
                     notes: String(item.notes || '').slice(0, 300),
                     isDirectAi: false,
@@ -1138,6 +1160,7 @@ JSON فقط:
                     date: String(item.date || '').slice(0, 40),
                     sourceName: 'استخراج ذكي مباشر',
                     sourceUrl: '',
+                    linkStatus: 'no_link' as LinkStatus,
                     sourceType: 'web' as const,
                     notes: String(item.notes || '').slice(0, 300),
                     isDirectAi: true,
@@ -1286,7 +1309,10 @@ JSON فقط:
                 (parsed.items ?? []).slice(0, 6).map(async (item, idx) => {
                   const direct = await resolveDirectUrl(item.sourceUrl);
                   const verifiedUrl = direct || citations[idx]?.url || '';
-                  const srcName = String(item.sourceName || citations[idx]?.title || (verifiedUrl ? 'مصدر مباشر' : 'استخراج ذكي')).slice(0, 100);
+                  const srcName = String(
+                    item.sourceName || citations[idx]?.title || (verifiedUrl ? 'مصدر خارجي موثق' : 'بيانات مرجعية — لا يوجد رابط مباشر')
+                  ).slice(0, 100);
+                  const linkStatus = computeLinkStatus(verifiedUrl);
                 return {
                   id: `chlist_${Date.now().toString(36)}_${idx}`,
                   title: String(item.title || `ملف قنوات ${query}`).slice(0, 180),
@@ -1303,6 +1329,7 @@ JSON فقط:
                     : [],
                   sourceName: srcName,
                   sourceUrl: verifiedUrl,
+                  linkStatus,
                   sourceType: classifySourceType(verifiedUrl, srcName),
                   notes: String(item.notes || '').slice(0, 300),
                   isDirectAi: false,
@@ -1396,8 +1423,9 @@ JSON فقط:
                 features: Array.isArray(item.features)
                   ? item.features.filter(Boolean).map((f) => String(f).slice(0, 120)).slice(0, 4)
                   : [],
-                sourceName: 'ملخص ذكي مباشر',
+                sourceName: 'ملخص مواصفات ذكي (بدون رابط تحميل)',
                 sourceUrl: '',
+                linkStatus: 'no_link' as LinkStatus,
                 sourceType: 'web' as const,
                 notes: String(item.notes || '').slice(0, 300),
                 isDirectAi: true,
@@ -1408,7 +1436,7 @@ JSON فقط:
                   items,
                   directLinks,
                   tip: String(parsed.tip || '').slice(0, 320),
-                  notice: 'تم عرض مواصفات أحدث ملف قنوات مناسب لجهازك — ولتحميل الملف مباشرة اختر أحد الروابط الموثوقة بالأسفل ثم ارفعه في تبويب الاستيراد لتعديله.',
+                  notice: 'لا يتوفر رابط تحميل مباشر لهذا الملخص — هذه مواصفات الصيغة والتوافق فقط. استخدم بوابات البحث الخارجية أدناه لجلب الملف الأصلي.',
                 };
                 setSearchCache(cacheKey, payload);
                 return payload;
@@ -1421,7 +1449,7 @@ JSON فقط:
           return {
             items: [],
             directLinks,
-            notice: 'تم تجهيز روابط تحميل أحدث ملفات القنوات من المنتديات وتليجرام وفيسبوك.',
+            notice: 'لم يُعثر على رابط تحميل مباشر مؤكد. تم تجهيز بوابات بحث خارجية في المنتديات وتليجرام وفيسبوك.',
           };
         })().finally(() => {
           inFlightSearches.delete(cacheKey);
@@ -1437,10 +1465,452 @@ JSON فقط:
     }
   });
 
+  /**
+   * AI File Analysis & Diagnostics: identifies device/format, spots issues,
+   * and returns actionable fixes + pre-save improvement suggestions.
+   */
+  app.post('/api/ai/analyze-file', async (req: Request, res: Response) => {
+    try {
+      const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName.slice(0, 120) : 'ملف قنوات';
+      const detectedFormat = typeof req.body?.detectedFormat === 'string' ? req.body.detectedFormat.slice(0, 120) : 'غير محدد';
+      const stats = req.body?.stats && typeof req.body.stats === 'object' ? req.body.stats : {};
+      const sampleChannels = Array.isArray(req.body?.sampleChannels)
+        ? req.body.sampleChannels.slice(0, 50).map((c: unknown) => String(c).slice(0, 80))
+        : [];
+      const sampleSatellites = Array.isArray(req.body?.sampleSatellites)
+        ? req.body.sampleSatellites.slice(0, 20).map((s: unknown) => String(s).slice(0, 60))
+        : [];
+      const localIssues = Array.isArray(req.body?.localIssues)
+        ? req.body.localIssues.slice(0, 20).map((i: unknown) => String(i).slice(0, 160))
+        : [];
+
+      const ai = getGeminiClient();
+      const raw = await runWithFallback(async (model) => {
+        const interaction = await ai.interactions.create({
+          model,
+          system_instruction:
+            'أنت مهندس خبير في ملفات قنوات الستلايت (Sunplus, GX, ALi, Daki, Montage, Enigma2, Samsung/LG/Sony Smart TV). حلّل الملخص المرسل واقترح تشخيصاً عملياً دقيقاً بالعربية بدون اختراع معلومات غير موجودة في المدخلات. أرجع JSON فقط.',
+          input: JSON.stringify({
+            fileName,
+            detectedFormat,
+            stats,
+            sampleSatellites,
+            sampleChannels,
+            localIssues,
+          }),
+          ...(model === 'gemini-helium' ? {} : { generation_config: { thinking_level: 'minimal' } }),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                identifiedDevice: { type: 'string' },
+                formatAssessment: { type: 'string' },
+                healthScore: { type: 'number' },
+                issues: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      severity: { type: 'string' },
+                      title: { type: 'string' },
+                      suggestion: { type: 'string' },
+                    },
+                    required: ['severity', 'title', 'suggestion'],
+                  },
+                },
+                preSaveTips: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['identifiedDevice', 'formatAssessment', 'healthScore', 'issues', 'preSaveTips'],
+            },
+          },
+          store: false,
+        });
+        return interaction.output_text || '{}';
+      });
+
+      const parsed = parseJsonLoose(raw, {
+        identifiedDevice: detectedFormat,
+        formatAssessment: 'تعذر إكمال التحليل الذكي حالياً، راجع الفحص المحلي.',
+        healthScore: 70,
+        issues: [],
+        preSaveTips: [],
+      });
+      res.json(parsed);
+    } catch (err) {
+      const { status, message } = formatArabicError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  /**
+   * AI Batch Channel Classifier for the 12 unified sorting categories.
+   */
+  app.post('/api/ai/classify-channels', async (req: Request, res: Response) => {
+    try {
+      const names = Array.isArray(req.body?.names)
+        ? req.body.names.filter((n: unknown): n is string => typeof n === 'string' && n.trim().length > 0).slice(0, 120)
+        : [];
+      if (names.length === 0) {
+        res.json({ classifications: {} });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const raw = await runWithFallback(async (model) => {
+        const interaction = await ai.interactions.create({
+          model,
+          system_instruction:
+            'صنّف كل قناة فضائية إلى فئة واحدة فقط من القائمة: religion, news, kids, general, drama, movies_ar, movies_en, sports, docs, cooking, music, radio, other. أرجع JSON فقط.',
+          input: JSON.stringify({ channels: names }),
+          ...(model === 'gemini-helium' ? {} : { generation_config: { thinking_level: 'minimal' } }),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                items: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      name: { type: 'string' },
+                      category: { type: 'string' },
+                    },
+                    required: ['name', 'category'],
+                  },
+                },
+              },
+              required: ['items'],
+            },
+          },
+          store: false,
+        });
+        return interaction.output_text || '{}';
+      });
+
+      const parsed = parseJsonLoose<{ items?: Array<{ name: string; category: string }> }>(raw, { items: [] });
+      const allowed = new Set([
+        'religion', 'news', 'kids', 'general', 'drama', 'movies_ar',
+        'movies_en', 'sports', 'docs', 'cooking', 'music', 'radio', 'other',
+      ]);
+      const classifications: Record<string, string> = {};
+      for (const item of parsed.items ?? []) {
+        if (item?.name && item?.category && allowed.has(item.category)) {
+          classifications[item.name] = item.category;
+        }
+      }
+      res.json({ classifications });
+    } catch (err) {
+      const { status, message } = formatArabicError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  /**
+   * Returns caller's real client IP (works behind reverse proxies / Cloud Run).
+   */
+  app.get('/api/client-ip', (req: Request, res: Response) => {
+    const xff = req.headers['x-forwarded-for'];
+    const raw =
+      (Array.isArray(xff) ? xff[0] : typeof xff === 'string' ? xff.split(',')[0] : '') ||
+      req.ip ||
+      req.socket?.remoteAddress ||
+      '';
+    const ip = raw.trim().replace(/^::ffff:/, '').slice(0, 64);
+    res.json({ ip });
+  });
+
+  /**
+   * Ultra-Fast ChatGPT-style Streaming General + Satellite AI Assistant.
+   * Streams incremental text deltas via SSE with minimal thinking latency.
+   */
+  app.post('/api/ai/assistant', async (req: Request, res: Response) => {
+    const question = typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 2000) : '';
+    const wantsStream = req.body?.stream !== false;
+    const history = Array.isArray(req.body?.history)
+      ? req.body.history.slice(-8).map((h: { role?: string; text?: string }) => ({
+          role: h?.role === 'assistant' ? 'assistant' : 'user',
+          text: String(h?.text || '').slice(0, 700),
+        }))
+      : [];
+    const contextSummary = typeof req.body?.context === 'string' ? req.body.context.slice(0, 350) : '';
+    if (!question) {
+      res.status(400).json({ error: 'اكتب سؤالك أولاً.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    const convo = history
+      .slice(0, -1)
+      .map((h: { role: string; text: string }) => `${h.role === 'assistant' ? 'مساعد' : 'مستخدم'}: ${h.text}`)
+      .join('\n');
+    const prompt = [
+      contextSummary ? `[سياق: ${contextSummary}]` : '',
+      convo ? convo : '',
+      `السؤال: ${question}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const systemInstruction =
+      'اسمك "مساعد EditSat" فقط. إذا سألك المستخدم من أنت أو ما اسمك أجب بجملة واحدة قصيرة باسمك فقط: "أنا مساعد EditSat." دون أي تفاصيل تقنية أو حديث عن نماذج أو شركات أو مطورين. في باقي الأسئلة أجب باللغة العربية بسرعة ووضوح واختصار ذكي على أي سؤال في أي مجال (عامة، برمجة، كتابة، رسيفرات، ستلايت، تعديل سوفتات، ترددات، قنوات). لا تخترع روابط تحميل وهمية.';
+
+    if (!wantsStream) {
+      try {
+        const reply = await runWithFallback(
+          async (model) => {
+            const interaction = await ai.interactions.create({
+              model,
+              system_instruction: systemInstruction,
+              input: prompt,
+              generation_config: {
+                thinking_level: 'minimal',
+              },
+              store: false,
+            });
+            return interaction.output_text || '';
+          },
+          ['gemini-helium', 'gemini-3.5-flash-lite']
+        );
+        res.json({ reply });
+      } catch (err) {
+        const { status, message } = formatArabicError(err);
+        res.status(status).json({ error: message });
+      }
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    const models = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+    let lastErr: unknown = null;
+    let emittedAny = false;
+
+    for (const model of models) {
+      try {
+        const stream = await ai.interactions.create({
+          model,
+          system_instruction: systemInstruction,
+          input: prompt,
+          stream: true,
+          generation_config: {
+            thinking_level: 'minimal',
+          },
+          store: false,
+        });
+        for await (const event of stream) {
+          if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+            emittedAny = true;
+            writeEvent({ delta: event.delta.text });
+          }
+        }
+        writeEvent({ done: true });
+        res.end();
+        return;
+      } catch (err) {
+        lastErr = err;
+        if (emittedAny) {
+          writeEvent({ done: true });
+          res.end();
+          return;
+        }
+      }
+    }
+
+    const { message } = formatArabicError(lastErr);
+    writeEvent({ error: message, done: true });
+    res.end();
+  });
+
+  /**
+   * Universal AI Firmware Modification Guide (works for any receiver chipset/model).
+   */
+  app.post('/api/ai/firmware-guide', async (req: Request, res: Response) => {
+    try {
+      const device = typeof req.body?.device === 'string' ? req.body.device.trim().slice(0, 140) : '';
+      const task = typeof req.body?.task === 'string' ? req.body.task.trim().slice(0, 500) : '';
+      const fileInfo = typeof req.body?.fileInfo === 'string' ? req.body.fileInfo.trim().slice(0, 300) : '';
+      if (!device && !task) {
+        res.status(400).json({ error: 'اكتب نوع الجهاز أو التعديل المطلوب على السوفت.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const prompt = [
+        device ? `الجهاز / المعالج: ${device}` : 'الجهاز: أي ريسيفر (غير محدد)',
+        task ? `المطلوب على السوفت: ${task}` : 'المطلوب: شرح تعديل السوفت بأمان (اللوجو / القائمة / نقل القنوات)',
+        fileInfo ? `بيانات الملف المرفوع: ${fileInfo}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const guide = await runWithFallback(
+        async (model) => {
+          const interaction = await ai.interactions.create({
+            model,
+            system_instruction:
+              'أنت خبير هندسة وتعديل سوفتات جميع أجهزة الريسيفر (Sunplus, GX, ALi, Daki, Montage, Starsat, Tiger, Enigma2, Android DVB وغيرها). قدّم خطة عملية واضحة ومنظمة بالعربية لتنفيذ التعديل المطلوب (تعديل لوجو الإقلاع، تغيير شكل القائمة والسكين، نقل/دمج ملف القنوات والشفرات داخل السوفت، أو فك وإعادة ضغط السوفت)، مع تحديد الأدوات المناسبة إن وجدت ونقاط الأمان والنسخ الاحتياطي وتجنّب اللمبة الحمراء. لا تخترع روابط تحميل وهمية.',
+            input: prompt,
+            generation_config: {
+              max_output_tokens: 900,
+              ...(model === 'gemini-helium' ? {} : { thinking_level: 'minimal' }),
+            },
+            store: false,
+          });
+          return interaction.output_text || 'تعذر توليد الدليل حالياً.';
+        },
+        ['gemini-helium', 'gemini-3.5-flash-lite']
+      );
+
+      res.json({ guide });
+    } catch (err) {
+      const { status, message } = formatArabicError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  /**
+   * AI Device Info Lookup (SD/HD/4K receivers, Smart TVs, Sat Finders).
+   * Strictly never fabricates download URLs.
+   */
+  app.post('/api/ai/device-info', async (req: Request, res: Response) => {
+    try {
+      const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 120) : '';
+      if (!query || query.length < 2) {
+        res.status(400).json({ error: 'اكتب اسم الجهاز أو الموديل.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const raw = await runWithFallback(async (model) => {
+        const interaction = await ai.interactions.create({
+          model,
+          system_instruction:
+            'خبير أجهزة الستلايت (بما فيها أجهزة SD القديمة، وأجهزة HD و4K والشاشات الذكية). أرجع معلومات فنية حقيقية وموثوقة بالعربية كـ JSON فقط. إذا لم تكن متأكداً من معلومة اكتبها فارغة أو "غير مؤكد". ممنوع اختراع روابط تحميل.',
+          input: `الموديل أو الجهاز المطلوب: "${query}"`,
+          ...(model === 'gemini-helium' ? {} : { generation_config: { thinking_level: 'minimal' } }),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                brand: { type: 'string' },
+                model: { type: 'string' },
+                category: { type: 'string' },
+                era: { type: 'string' },
+                chipset: { type: 'string' },
+                system: { type: 'string' },
+                supportedFormats: { type: 'array', items: { type: 'string' } },
+                latestFirmware: { type: 'string' },
+                releaseDate: { type: 'string' },
+                secretMenuCode: { type: 'string' },
+                updateInstructions: { type: 'string' },
+                changelog: { type: 'string' },
+                notes: { type: 'string' },
+              },
+              required: ['brand', 'model', 'category', 'era', 'chipset', 'supportedFormats', 'notes'],
+            },
+          },
+          store: false,
+        });
+        return interaction.output_text || '{}';
+      });
+
+      const parsed = parseJsonLoose<Record<string, unknown>>(raw, {});
+      res.json({ device: parsed, linkStatus: 'no_link' });
+    } catch (err) {
+      const { status, message } = formatArabicError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  /**
+   * AI Satellite Transponders Lookup (new & legacy transponders).
+   */
+  app.post('/api/ai/satellite-tps', async (req: Request, res: Response) => {
+    try {
+      const satellite = typeof req.body?.satellite === 'string' ? req.body.satellite.trim().slice(0, 100) : '';
+      if (!satellite || satellite.length < 2) {
+        res.status(400).json({ error: 'اكتب اسم القمر الصناعي.' });
+        return;
+      }
+
+      const cacheKey = `sattps::${satellite.toLowerCase()}`;
+      const hit = searchCache.get(cacheKey);
+      if (hit && Date.now() - hit.ts < SEARCH_CACHE_TTL) {
+        res.json(hit.data);
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const raw = await runWithFallback(async (model) => {
+        const interaction = await ai.interactions.create({
+          model,
+          system_instruction:
+            'خبير ترددات الأقمار الصناعية. أرجع أبرز الترددات الجديدة والقديمة المعروفة للقمر المطلوب (حتى 20 تردد) مع الاستقطاب ومعدل الترميز وFEC وأبرز القنوات وحالة التردد (نشط/قديم) كـ JSON فقط. لا تخترع روابط.',
+          input: `القمر الصناعي: "${satellite}"`,
+          ...(model === 'gemini-helium' ? {} : { generation_config: { thinking_level: 'minimal' } }),
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                orbitalPosition: { type: 'string' },
+                coverage: { type: 'string' },
+                updatedDate: { type: 'string' },
+                transponders: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      frequency: { type: 'string' },
+                      polar: { type: 'string' },
+                      symbolRate: { type: 'string' },
+                      fec: { type: 'string' },
+                      category: { type: 'string' },
+                      status: { type: 'string' },
+                      channels: { type: 'array', items: { type: 'string' } },
+                    },
+                    required: ['frequency', 'polar', 'symbolRate'],
+                  },
+                },
+              },
+              required: ['name', 'orbitalPosition', 'transponders'],
+            },
+          },
+          store: false,
+        });
+        return interaction.output_text || '{}';
+      });
+
+      const parsed = parseJsonLoose<Record<string, unknown>>(raw, { name: satellite, transponders: [] });
+      setSearchCache(cacheKey, parsed);
+      res.json(parsed);
+    } catch (err) {
+      const { status, message } = formatArabicError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
   if (isDev) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

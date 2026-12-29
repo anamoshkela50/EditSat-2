@@ -6,7 +6,13 @@ import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   try {
-    registerSW({ immediate: true });
+    if (import.meta.env.PROD) {
+      registerSW({ immediate: true });
+    } else {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        for (const reg of regs) reg.unregister().catch(() => {});
+      }).catch(() => {});
+    }
   } catch {
     // ignore SW registration failures inside restricted frames
   }

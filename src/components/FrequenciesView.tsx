@@ -209,9 +209,6 @@ export const FrequenciesView: React.FC<FrequenciesViewProps> = ({
       <div className="sat-card rounded-2xl p-4 sm:p-5 space-y-4">
         <div>
           <h2 className="text-lg font-extrabold">تردد القنوات</h2>
-          <p className="text-xs text-[var(--sat-text-muted)] mt-0.5">
-            اكتب اسم القناة فقط ليتم البحث تلقائياً وجلب التردد والاستقطاب ومعدل الترميز مباشرة، مع إمكانية إضافتها لقائمتك بضغطة واحدة.
-          </p>
         </div>
 
         {/* Satellite filter chips */}

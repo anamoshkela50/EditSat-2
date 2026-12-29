@@ -6,7 +6,6 @@ import { auth, db, googleProvider, isOwnerEmail } from '../lib/firebase';
 import { getOrCreateDeviceId, normalizeAccessCode, sha256Hex } from '../lib/utils';
 import type { AppConfig, AuthSession } from '../types';
 import { ContactFooter } from './ContactFooter';
-import { PWAInstallBanner, PWAInstallButton } from './PWAInstallButton';
 
 interface LoginScreenProps {
   config: AppConfig;
@@ -90,32 +89,58 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         active?: boolean;
         expiresAt?: Timestamp | null;
         deviceId?: string;
+        boundIp?: string;
         label?: string;
       };
 
       if (!data.active) {
-        setError('تم إيقاف هذا الكود مؤقتاً. تواصل مع المالك.');
+        setError('الكود موقوف.');
         setLoading(false);
         return;
       }
 
       if (data.expiresAt && data.expiresAt.toMillis() < Date.now()) {
-        setError('انتهت صلاحية هذا الكود. تواصل معنا للتجديد.');
+        setError('انتهت صلاحية الكود.');
         setLoading(false);
         return;
+      }
+
+      let clientIp = '';
+      try {
+        const ipRes = await fetch('/api/client-ip');
+        if (ipRes.ok) {
+          const ipJson = (await ipRes.json()) as { ip?: string };
+          clientIp = String(ipJson.ip || '').trim().slice(0, 64);
+        }
+      } catch {
+        // continue with deviceId binding
       }
 
       const deviceId = getOrCreateDeviceId();
       if (data.deviceId && data.deviceId !== deviceId) {
-        setError('هذا الكود مربوط بجهاز آخر ولا يمكن استخدامه هنا.');
+        setError('الكود مستخدم على جهاز آخر.');
         setLoading(false);
         return;
       }
 
-      await updateDoc(ref, {
+      if (clientIp && data.boundIp && data.boundIp !== clientIp) {
+        setError('الكود مرتبط بـ IP مختلف.');
+        setLoading(false);
+        return;
+      }
+
+      const updatePayload: Record<string, unknown> = {
         deviceId,
         lastUsedAt: serverTimestamp(),
-      });
+      };
+      if (clientIp) {
+        updatePayload.lastIp = clientIp;
+        if (!data.boundIp) {
+          updatePayload.boundIp = clientIp;
+        }
+      }
+
+      await updateDoc(ref, updatePayload);
 
       onAuthenticated({
         mode: 'code',
@@ -123,7 +148,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         codeHash,
       });
     } catch {
-      setError('تعذّر التحقق من الكود الآن. تأكد من اتصالك بالإنترنت وحاول مجدداً.');
+      setError('تعذّر التحقق الآن.');
     } finally {
       setLoading(false);
     }
@@ -161,8 +186,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     <div className="min-h-screen flex flex-col justify-between p-4 sm:p-6 bg-[var(--sat-canvas)]">
       {/* Minimal top actions */}
       <div className="flex items-center justify-end gap-2 max-w-md w-full mx-auto">
-        <PWAInstallButton />
-        <PWAInstallBanner />
         <button
           type="button"
           onClick={onToggleTheme}
@@ -191,17 +214,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             >
               {config.appName}
             </h1>
-            <p className="text-xs font-semibold sat-text-accent mt-0.5">
-              تطوير: {config.developerName}
-            </p>
-            <p className="text-sm text-[var(--sat-text-muted)] mt-2">
-              {config.loginTitle || 'تسجيل الدخول إلى EditSat'}
-            </p>
-            <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-[11px] font-bold">
-              <span className="px-2.5 py-1 rounded-lg bg-[var(--sat-primary-soft)] sat-text-primary">تعديل القنوات والأقمار</span>
-              <span className="px-2.5 py-1 rounded-lg bg-[var(--sat-accent-soft)] sat-text-accent">تعريب ذكي</span>
-              <span className="px-2.5 py-1 rounded-lg sat-surface-muted text-[var(--sat-text)]">سوفتات وشفرات BISS</span>
-            </div>
           </div>
 
           <form onSubmit={handleCodeSubmit} className="space-y-4">

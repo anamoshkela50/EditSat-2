@@ -37,6 +37,8 @@
         "enableArabize": { "type": "boolean" },
         "enableExportAll": { "type": "boolean" },
         "navLabels": { "type": "object" },
+        "mobileNavOrder": { "type": "array" },
+        "navOrder": { "type": "array" },
         "customLinks": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedBy": { "type": "string", "maxLength": 128 }
@@ -49,11 +51,18 @@
       "type": "object",
       "properties": {
         "codeHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "plainCode": { "type": "string", "maxLength": 64 },
         "mask": { "type": "string", "maxLength": 32 },
         "label": { "type": "string", "maxLength": 80 },
         "active": { "type": "boolean" },
         "expiresAt": { "type": "string", "format": "date-time" },
         "deviceId": { "type": "string", "maxLength": 128 },
+        "boundIp": { "type": "string", "maxLength": 64 },
+        "lastIp": { "type": "string", "maxLength": 64 },
+        "receiverType": { "type": "string", "maxLength": 60 },
+        "durationDays": { "type": "number" },
+        "renewCount": { "type": "number" },
+        "lastRenewedAt": { "type": "string", "format": "date-time" },
         "lastUsedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
@@ -102,6 +111,83 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["channelName", "key", "pinnedBy", "createdAt"]
+    },
+    "SatelliteEntry": {
+      "title": "SatelliteEntry",
+      "description": "Satellite encyclopedia entry with new and legacy transponders.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "arabicName": { "type": "string", "maxLength": 100 },
+        "orbitalPosition": { "type": "string", "maxLength": 32 },
+        "coverage": { "type": "string", "maxLength": 120 },
+        "transponders": { "type": "array" },
+        "updatedDate": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "orbitalPosition", "createdBy", "createdAt"]
+    },
+    "DeviceEntry": {
+      "title": "DeviceEntry",
+      "description": "Receiver, Smart TV, Sat Finder, or Dump/Flash encyclopedia record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "model": { "type": "string", "maxLength": 120 },
+        "normalizedModel": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 40 },
+        "era": { "type": "string", "maxLength": 16 },
+        "chipset": { "type": "string", "maxLength": 100 },
+        "system": { "type": "string", "maxLength": 80 },
+        "supportedFormats": { "type": "array" },
+        "latestFirmware": { "type": "string", "maxLength": 80 },
+        "releaseDate": { "type": "string", "maxLength": 40 },
+        "changelog": { "type": "string", "maxLength": 600 },
+        "updateInstructions": { "type": "string", "maxLength": 800 },
+        "secretMenuCode": { "type": "string", "maxLength": 120 },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brand", "model", "category", "createdBy", "createdAt"]
+    },
+    "EncryptionGuide": {
+      "title": "EncryptionGuide",
+      "description": "Encryption system or receiver secret menu code guide.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 120 },
+        "system": { "type": "string", "maxLength": 60 },
+        "receiverBrand": { "type": "string", "maxLength": 100 },
+        "remoteCombo": { "type": "string", "maxLength": 160 },
+        "steps": { "type": "string", "maxLength": 1000 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "updatedDate": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "system", "createdBy", "createdAt"]
+    },
+    "SortingTemplate": {
+      "title": "SortingTemplate",
+      "description": "Named unified channel sorting order template managed by the owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 300 },
+        "targetPlatform": { "type": "string", "maxLength": 40 },
+        "categoriesOrder": { "type": "array" },
+        "updatedDate": { "type": "string", "maxLength": 40 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "categoriesOrder", "createdBy", "createdAt"]
     }
   },
   "firestore": {
@@ -120,6 +206,22 @@
     "/pinnedBiss/{itemId}": {
       "schema": { "$ref": "#/entities/PinnedBiss" },
       "description": "BISS keys pinned by the owner for all users."
+    },
+    "/satelliteEntries/{satId}": {
+      "schema": { "$ref": "#/entities/SatelliteEntry" },
+      "description": "Updatable satellite and transponder encyclopedia entries."
+    },
+    "/deviceEntries/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceEntry" },
+      "description": "Updatable receivers, Smart TVs, sat finders, and dump/flash catalog."
+    },
+    "/encryptionGuides/{guideId}": {
+      "schema": { "$ref": "#/entities/EncryptionGuide" },
+      "description": "Updatable encryption systems and secret receiver menu guides."
+    },
+    "/sortingTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/SortingTemplate" },
+      "description": "Global unified channel sorting templates curated by the owner."
     }
   }
 }

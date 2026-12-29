@@ -12,6 +12,8 @@ import {
 } from 'firebase/firestore';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   ExternalLink,
@@ -21,6 +23,7 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Settings,
   Smartphone,
@@ -28,7 +31,7 @@ import {
   Upload,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, isOwnerEmail, OperationType } from '../lib/firebase';
 import {
   generateRandomAccessCode,
   makeId,
@@ -39,7 +42,15 @@ import {
   sha256Hex,
   triggerDownload,
 } from '../lib/utils';
-import type { AccessCodeRecord, AppConfig, CustomLinkItem } from '../types';
+import { computeCountdown } from '../lib/channelOps';
+import {
+  DEFAULT_APP_CONFIG,
+  RECEIVER_CODE_GROUPS,
+  type AccessCodeRecord,
+  type AppConfig,
+  type AppTab,
+  type CustomLinkItem,
+} from '../types';
 
 interface OwnerPanelProps {
   config: AppConfig;
@@ -113,9 +124,11 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const [genCount, setGenCount] = useState(1);
   const [genLabel, setGenLabel] = useState('');
   const [genDays, setGenDays] = useState<number>(30);
+  const [genReceiverType, setGenReceiverType] = useState<string>('الكل');
   const [generating, setGenerating] = useState(false);
   const [generatedBatch, setGeneratedBatch] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [customDaysByHash, setCustomDaysByHash] = useState<Record<string, string>>({});
 
   // Custom links form
   const [newLinkTitle, setNewLinkTitle] = useState('');
@@ -126,6 +139,12 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   }, [config]);
 
   const loadCodes = useCallback(async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser || !currentUser.emailVerified || !isOwnerEmail(currentUser.email)) {
+      setCodes([]);
+      setLoadingCodes(false);
+      return;
+    }
     setLoadingCodes(true);
     try {
       const q = query(collection(db, 'accessCodes'), limit(100));
@@ -134,11 +153,18 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       snap.forEach((d) => {
         const data = d.data() as {
           codeHash: string;
+          plainCode?: string;
           mask: string;
           label?: string;
           active: boolean;
           expiresAt?: Timestamp | null;
           deviceId: string;
+          boundIp?: string;
+          lastIp?: string;
+          receiverType?: string;
+          durationDays?: number | null;
+          renewCount?: number;
+          lastRenewedAt?: Timestamp | null;
           lastUsedAt?: Timestamp | null;
           createdAt?: Timestamp | null;
           updatedAt?: Timestamp | null;
@@ -146,11 +172,18 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         };
         list.push({
           codeHash: data.codeHash,
+          plainCode: data.plainCode || '',
           mask: data.mask,
           label: data.label || '',
           active: data.active,
           expiresAt: data.expiresAt ? data.expiresAt.toDate().toISOString() : null,
           deviceId: data.deviceId || '',
+          boundIp: data.boundIp || '',
+          lastIp: data.lastIp || '',
+          receiverType: data.receiverType || 'الكل',
+          durationDays: typeof data.durationDays === 'number' ? data.durationDays : null,
+          renewCount: typeof data.renewCount === 'number' ? data.renewCount : 0,
+          lastRenewedAt: data.lastRenewedAt ? data.lastRenewedAt.toDate().toISOString() : null,
           lastUsedAt: data.lastUsedAt ? data.lastUsedAt.toDate().toISOString() : null,
           createdAt: data.createdAt ? data.createdAt.toDate().toISOString() : '',
           updatedAt: data.updatedAt ? data.updatedAt.toDate().toISOString() : null,
@@ -189,11 +222,18 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         const ref = doc(db, 'accessCodes', codeHash);
         await setDoc(ref, {
           codeHash,
+          plainCode: plain,
           mask,
           label: (genLabel.trim() || (count > 1 ? `دفعة ${i + 1}` : 'مستخدم')).slice(0, 80),
           active: true,
           expiresAt,
           deviceId: '',
+          boundIp: '',
+          lastIp: '',
+          receiverType: genReceiverType,
+          durationDays: genDays > 0 ? genDays : null,
+          renewCount: 0,
+          lastRenewedAt: null,
           lastUsedAt: null,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -231,15 +271,64 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     try {
       await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
         deviceId: '',
+        boundIp: '',
         updatedAt: serverTimestamp(),
       });
       setCodes((prev) =>
-        prev.map((c) => (c.codeHash === rec.codeHash ? { ...c, deviceId: '' } : c))
+        prev.map((c) => (c.codeHash === rec.codeHash ? { ...c, deviceId: '', boundIp: '' } : c))
       );
-      onToast('تم فك قفل الجهاز عن الكود.', 'success');
+      onToast('تم فك الارتباط.', 'success');
     } catch {
-      onToast('تعذّر فك قفل الجهاز.', 'error');
+      onToast('تعذّر فك الارتباط.', 'error');
     }
+  };
+
+  const handleExtendCode = async (rec: AccessCodeRecord, daysToAdd: number | null) => {
+    try {
+      let nextExpiry: Timestamp | null = null;
+      if (daysToAdd !== null) {
+        const baseMs =
+          rec.expiresAt && new Date(rec.expiresAt).getTime() > Date.now()
+            ? new Date(rec.expiresAt).getTime()
+            : Date.now();
+        nextExpiry = Timestamp.fromDate(new Date(baseMs + daysToAdd * 86400_000));
+      }
+      await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
+        expiresAt: nextExpiry,
+        active: true,
+        durationDays: daysToAdd,
+        renewCount: (rec.renewCount || 0) + 1,
+        lastRenewedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      await loadCodes();
+      onToast(
+        daysToAdd === null ? 'تم تحويل الكود إلى دائم وتفعيله.' : `تم زيادة مدة الكود +${daysToAdd} يوم.`,
+        'success'
+      );
+    } catch {
+      onToast('تعذّر تمديد مدة الكود.', 'error');
+    }
+  };
+
+  const getActivityInfo = (rec: AccessCodeRecord, isExpired: boolean) => {
+    if (!rec.active) return { label: 'موقوف', cls: 'text-red-600 dark:text-red-400', dot: 'bg-red-500' };
+    if (isExpired) return { label: 'منتهي الصلاحية', cls: 'text-red-600 dark:text-red-400', dot: 'bg-red-500' };
+    if (!rec.deviceId && !rec.lastUsedAt) {
+      return { label: 'غير مستخدم بعد', cls: 'text-[var(--sat-text-muted)]', dot: 'bg-slate-400' };
+    }
+    if (rec.lastUsedAt) {
+      const mins = (Date.now() - new Date(rec.lastUsedAt).getTime()) / 60000;
+      if (mins <= 20) return { label: 'المستخدم نشط الآن', cls: 'text-emerald-600 dark:text-emerald-400', dot: 'bg-emerald-500' };
+      if (mins <= 1440) return { label: 'نشط اليوم', cls: 'text-emerald-600 dark:text-emerald-400', dot: 'bg-emerald-500' };
+      const days = Math.floor(mins / 1440);
+      return {
+        label: `غير نشط منذ ${days} يوم`,
+        cls: 'text-amber-600 dark:text-amber-400',
+        dot: 'bg-amber-500',
+      };
+    }
+    return { label: 'مربوط بجهاز', cls: 'text-[var(--sat-primary)]', dot: 'bg-[var(--sat-primary)]' };
   };
 
   const handleDeleteCode = async (rec: AccessCodeRecord) => {
@@ -374,7 +463,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         <div className="space-y-4">
           <div className="sat-card rounded-2xl p-4 sm:p-5 space-y-4">
             <h3 className="text-base font-bold">إنشاء أكواد عشوائية للمستخدمين</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-[var(--sat-text-muted)] mb-1">اسم / ملاحظة</label>
                 <input
@@ -384,6 +473,18 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                   placeholder="مثال: أحمد"
                   className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[var(--sat-text-muted)] mb-1">نوع الريسيفر</label>
+                <select
+                  value={genReceiverType}
+                  onChange={(e) => setGenReceiverType(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+                >
+                  {RECEIVER_CODE_GROUPS.map((g) => (
+                    <option key={g} value={g}>{g}</option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-[var(--sat-text-muted)] mb-1">العدد (حتى 50)</label>
@@ -485,63 +586,144 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                 لا توجد أكواد بعد. قم بإنشاء أول كود من الأعلى.
               </p>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 {codes.map((rec) => {
-                  const expired = rec.expiresAt ? new Date(rec.expiresAt).getTime() < Date.now() : false;
+                  const cd = computeCountdown(rec.expiresAt);
+                  const act = getActivityInfo(rec, cd.status === 'expired');
                   return (
                     <div
                       key={rec.codeHash}
-                      className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)]"
+                      className="p-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] space-y-2.5"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-sm font-bold">
-                          <span dir="ltr" className="font-mono-data">{rec.mask}</span>
-                          <span className="text-[var(--sat-text-muted)]">·</span>
-                          <span className="truncate">{rec.label || 'مستخدم'}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
+                            <span dir="ltr" className="font-mono-data select-all text-[var(--sat-primary)]">
+                              {rec.plainCode || rec.mask}
+                            </span>
+                            {rec.plainCode && (
+                              <button
+                                type="button"
+                                title="نسخ الكود"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(rec.plainCode!).catch(() => {});
+                                  setCopiedId(rec.codeHash);
+                                  onToast('تم نسخ الكود بالكامل.', 'success');
+                                  window.setTimeout(() => setCopiedId(null), 1500);
+                                }}
+                                className="p-1 rounded-md hover:bg-[var(--sat-primary-soft)] text-[var(--sat-primary)] cursor-pointer"
+                              >
+                                {copiedId === rec.codeHash ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                              </button>
+                            )}
+                            <span className="text-[var(--sat-text-muted)]">·</span>
+                            <span className="truncate">{rec.label || 'مستخدم'}</span>
+                            <span className="text-[var(--sat-text-muted)] text-xs font-semibold">({rec.receiverType || 'الكل'})</span>
+                            <span className={`inline-flex items-center gap-1 text-xs font-bold ${act.cls}`}>
+                              <span className={`w-2 h-2 rounded-full ${act.dot}`} />
+                              {act.label}
+                            </span>
+                          </div>
+                          <div className="text-xs text-[var(--sat-text-muted)] mt-0.5 flex flex-wrap items-center gap-2 tabular-nums">
+                            <span className="font-semibold text-[var(--sat-text)]">{rec.active ? cd.label : 'موقوف'}</span>
+                            <span>·</span>
+                            <span>{rec.boundIp ? `IP: ${rec.boundIp}` : rec.deviceId ? 'مربوط بجهاز' : 'متاح'}</span>
+                            {rec.expiresAt && (
+                              <>
+                                <span>·</span>
+                                <span>ينتهي: {rec.expiresAt.slice(0, 10)}</span>
+                              </>
+                            )}
+                            {rec.lastUsedAt && (
+                              <>
+                                <span>·</span>
+                                <span>آخر دخول: {new Date(rec.lastUsedAt).toLocaleString('ar-EG')}</span>
+                              </>
+                            )}
+                            {rec.renewCount ? (
+                              <>
+                                <span>·</span>
+                                <span>تجديدات: {rec.renewCount}</span>
+                              </>
+                            ) : null}
+                          </div>
                         </div>
-                        <div className="text-xs text-[var(--sat-text-muted)] mt-0.5 flex flex-wrap items-center gap-2">
-                          <span>{rec.active ? (expired ? 'منتهي الصلاحية' : 'نشط') : 'موقوف'}</span>
-                          <span>·</span>
-                          <span>{rec.deviceId ? 'مربوط بجهاز' : 'غير مستخدم بعد'}</span>
-                          {rec.expiresAt && (
-                            <>
-                              <span>·</span>
-                              <span className="tabular-nums">ينتهي: {rec.expiresAt.slice(0, 10)}</span>
-                            </>
+                        <div className="flex items-center gap-1.5">
+                          {(rec.deviceId || rec.boundIp) && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetDevice(rec)}
+                              title="فك ربط الجهاز والـ IP"
+                              className="min-h-[36px] px-2.5 rounded-lg sat-card text-xs font-bold inline-flex items-center gap-1 hover:border-[var(--sat-primary)] cursor-pointer"
+                            >
+                              <Smartphone className="w-3.5 h-3.5" />
+                              <span>فك الربط</span>
+                            </button>
                           )}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {rec.deviceId && (
                           <button
                             type="button"
-                            onClick={() => handleResetDevice(rec)}
-                            title="فك قفل الجهاز"
-                            className="min-h-[38px] px-2.5 rounded-lg sat-card text-xs font-bold inline-flex items-center gap-1 hover:border-[var(--sat-primary)]"
+                            onClick={() => handleToggleActive(rec)}
+                            className={`min-h-[36px] px-3 rounded-lg text-xs font-bold cursor-pointer ${
+                              rec.active ? 'bg-amber-600 text-white' : 'bg-emerald-600 text-white'
+                            }`}
                           >
-                            <Smartphone className="w-3.5 h-3.5" />
-                            <span>فك الجهاز</span>
+                            {rec.active ? 'إيقاف' : 'تفعيل'}
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleToggleActive(rec)}
-                          className={`min-h-[38px] px-3 rounded-lg text-xs font-bold ${
-                            rec.active
-                              ? 'bg-amber-600 text-white'
-                              : 'bg-emerald-600 text-white'
-                          }`}
-                        >
-                          {rec.active ? 'إيقاف' : 'تفعيل'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteCode(rec)}
-                          aria-label="حذف الكود"
-                          className="min-h-[38px] min-w-[38px] rounded-lg sat-btn-danger flex items-center justify-center"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCode(rec)}
+                            aria-label="حذف الكود"
+                            className="min-h-[36px] min-w-[36px] rounded-lg sat-btn-danger flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Inline Duration Extension Row */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--sat-border)]">
+                        <span className="text-[11px] font-bold text-[var(--sat-text-muted)] ml-1">تمديد الفترة:</span>
+                        {[
+                          { d: 7, label: '+7 أيام' },
+                          { d: 30, label: '+30 يوم' },
+                          { d: 90, label: '+90 يوم' },
+                          { d: 365, label: '+سنة' },
+                          { d: null, label: 'دائم' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => handleExtendCode(rec, opt.d)}
+                            className="min-h-[30px] px-2.5 rounded-lg border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)]/50 sat-text-primary text-[11px] font-bold hover:brightness-95 cursor-pointer whitespace-nowrap"
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                        <div className="inline-flex items-center gap-1 mr-auto">
+                          <input
+                            type="number"
+                            min={1}
+                            max={3650}
+                            placeholder="أيام"
+                            value={customDaysByHash[rec.codeHash] || ''}
+                            onChange={(e) =>
+                              setCustomDaysByHash((prev) => ({ ...prev, [rec.codeHash]: e.target.value }))
+                            }
+                            className="w-16 min-h-[30px] px-2 rounded-lg border border-[var(--sat-border)] sat-card text-xs tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const n = Number(customDaysByHash[rec.codeHash]);
+                              if (!n || n < 1) return;
+                              handleExtendCode(rec, Math.floor(n));
+                              setCustomDaysByHash((prev) => ({ ...prev, [rec.codeHash]: '' }));
+                            }}
+                            className="min-h-[30px] px-2.5 rounded-lg sat-btn-primary text-[11px] font-bold cursor-pointer"
+                          >
+                            إضافة
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -804,26 +986,157 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
             ))}
           </div>
 
+          {/* Mobile & Sidebar Navigation Ordering */}
+          <div className="pt-3 border-t border-[var(--sat-border)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-bold">ترتيب شريط الموبايل السفلي (4 عناصر + المزيد)</h4>
+                <p className="text-xs text-[var(--sat-text-muted)]">الترتيب الافتراضي: الأقمار · القنوات · AI (المنتصف) · الأجهزة · المزيد</p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft({
+                    ...draft,
+                    mobileNavOrder: [...(DEFAULT_APP_CONFIG.mobileNavOrder || ['satellites', 'editor', 'ai', 'devices'])],
+                    navOrder: [...(DEFAULT_APP_CONFIG.navOrder || [])],
+                  })
+                }
+                className="min-h-[34px] px-3 rounded-xl border border-[var(--sat-border)] text-xs font-bold inline-flex items-center gap-1 hover:bg-[var(--sat-surface-muted)] cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>الترتيب الافتراضي</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {(draft.mobileNavOrder && draft.mobileNavOrder.length === 4
+                ? draft.mobileNavOrder
+                : (['satellites', 'editor', 'ai', 'devices'] as AppTab[])
+              ).map((tabId, idx, arr) => {
+                const moveMobile = (dir: -1 | 1) => {
+                  const next = [...arr];
+                  const target = idx + dir;
+                  if (target < 0 || target >= next.length) return;
+                  [next[idx], next[target]] = [next[target], next[idx]];
+                  setDraft({ ...draft, mobileNavOrder: next });
+                };
+                const label = draft.navLabels[tabId as keyof typeof draft.navLabels] || DEFAULT_APP_CONFIG.navLabels[tabId as keyof typeof DEFAULT_APP_CONFIG.navLabels] || tabId;
+                return (
+                  <div
+                    key={`mob-${tabId}-${idx}`}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border ${
+                      idx === 2 ? 'border-[var(--sat-primary)] bg-[var(--sat-primary-soft)]/50' : 'border-[var(--sat-border)] bg-[var(--sat-surface-muted)]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-[var(--sat-text-muted)]">
+                        {idx === 2 ? '٣ (المنتصف)' : idx + 1}
+                      </div>
+                      <div className="text-xs font-extrabold truncate">{label}</div>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => moveMobile(-1)}
+                        className="w-7 h-7 rounded-lg sat-card flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                        aria-label="تقديم"
+                      >
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === arr.length - 1}
+                        onClick={() => moveMobile(1)}
+                        className="w-7 h-7 rounded-lg sat-card flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                        aria-label="تأخير"
+                      >
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="text-sm font-bold">ترتيب أقسام القائمة الجانبية والمزيد</h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {(draft.navOrder && draft.navOrder.length > 0
+                  ? draft.navOrder
+                  : (DEFAULT_APP_CONFIG.navOrder || [])
+                ).map((tabId, idx, arr) => {
+                  const moveNav = (dir: -1 | 1) => {
+                    const next = [...arr];
+                    const target = idx + dir;
+                    if (target < 0 || target >= next.length) return;
+                    [next[idx], next[target]] = [next[target], next[idx]];
+                    setDraft({ ...draft, navOrder: next });
+                  };
+                  const label = draft.navLabels[tabId as keyof typeof draft.navLabels] || DEFAULT_APP_CONFIG.navLabels[tabId as keyof typeof DEFAULT_APP_CONFIG.navLabels] || tabId;
+                  return (
+                    <div
+                      key={`nav-${tabId}`}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono-data text-[11px] font-bold text-[var(--sat-text-muted)] w-5">{idx + 1}</span>
+                        <span className="text-xs font-bold truncate">{label}</span>
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveNav(-1)}
+                          className="w-7 h-7 rounded-lg sat-card flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                          aria-label="أعلى"
+                        >
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === arr.length - 1}
+                          onClick={() => moveNav(1)}
+                          className="w-7 h-7 rounded-lg sat-card flex items-center justify-center disabled:opacity-30 cursor-pointer"
+                          aria-label="أسفل"
+                        >
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
           <div className="pt-3 border-t border-[var(--sat-border)]">
             <h4 className="text-sm font-bold mb-3">تعديل أسماء القوائم</h4>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               {(
                 [
-                  ['channels', 'القنوات'],
-                  ['satellites', 'الأقمار'],
-                  ['frequencies', 'الترددات'],
-                  ['channellists', 'ملفات القنوات'],
-                  ['import', 'الاستيراد'],
-                  ['firmware', 'السوفتات'],
-                  ['biss', 'شفرات BISS'],
+                  ['editor', 'محرر القنوات'],
+                  ['satellites', 'الأقمار والترددات'],
+                  ['devices', 'الأجهزة والرسيفرات'],
+                  ['firmware', 'السوفتات والملفات'],
+                  ['arabize', 'التعريب الاختياري'],
+                  ['sorting', 'الترتيب الموحد'],
+                  ['merge', 'دمج الملفات'],
+                  ['converter', 'تحويل الصيغ'],
+                  ['transfer', 'نقل قمر'],
+                  ['duplicates', 'كشف المكرر'],
+                  ['codes', 'الأكواد والتشفير'],
+                  ['ai', 'EditSat AI'],
+                  ['history', 'سجل التعديلات'],
                 ] as const
               ).map(([key, label]) => (
                 <div key={key}>
                   <label className="block text-xs text-[var(--sat-text-muted)] mb-1">{label}</label>
                   <input
                     type="text"
-                    maxLength={24}
-                    value={draft.navLabels[key]}
+                    maxLength={28}
+                    value={draft.navLabels[key] ?? DEFAULT_APP_CONFIG.navLabels[key]}
                     onChange={(e) =>
                       setDraft({
                         ...draft,

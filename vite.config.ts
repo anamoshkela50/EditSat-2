@@ -84,7 +84,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
@@ -103,6 +103,30 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'disable-hmr-ws-client',
+        apply: 'serve' as const,
+        transform(code: string, id: string) {
+          if (
+            id.includes('vite/dist/client/client.mjs') ||
+            id.includes('/@vite/client')
+          ) {
+            const patched = code
+              .replace(
+                'transport.connect(createHMRHandler(handleMessage));',
+                '/* HMR WebSocket disabled */'
+              )
+              .replace(
+                'setupForwardConsoleHandler(transport, forwardConsole);',
+                '/* console forward WS disabled */'
+              );
+            if (patched !== code) {
+              return {code: patched, map: null};
+            }
+          }
+          return null;
+        },
+      },
     ],
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
@@ -114,7 +138,8 @@ export default defineConfig(() => {
       },
     },
     server: {
-      hmr: false,
+      hmr: false as const,
+      ws: false as const,
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
   };

@@ -31,36 +31,36 @@ const STEPS: Array<{
 }> = [
   {
     num: '1',
-    title: 'استيراد ملف القنوات',
-    desc: 'اختر نوع الريسيفر (Sunplus، GX، داكي، ALi، Enigma2...) ثم ارفع أي ملف (.bin / .xml / .rar / .zip / .sdx / lamedb) مع فحص الترميز العربي تلقائياً.',
+    title: 'رفع ملف القنوات بنفس الترتيب الأصلي',
+    desc: 'ارفع أي ملف (.bin / .xml / .rar / .zip / .scm / .tll / lamedb) مع الحفاظ التام على الترتيب واللغة والأقمار بدون تعديل تلقائي.',
     icon: <FileUp className="w-5 h-5" />,
-    tab: 'import',
-    actionLabel: 'الذهاب للاستيراد',
+    tab: 'editor',
+    actionLabel: 'فتح المحرر',
   },
   {
     num: '2',
-    title: 'تعديل الأقمار والقنوات',
-    desc: 'الأقمار مفصولة تماماً عن القنوات. ادخل إلى أي قمر لترتيب قنواته ذكياً بالترتيب القياسي (دينية ← أخبار ← أطفال ← عامة ← دراما ← أفلام ← رياضة ← وثائقيات ← طبخ ← أغاني) أو تعريب الأسماء.',
+    title: 'الدمج والتحويل ونقل الأقمار',
+    desc: 'ادمج أكثر من ملف معاً، انقل قمراً كاملاً من ملف لآخر، أو حوّل الصيغ المدعومة بصدق بما فيها شاشات Samsung وLG وSony.',
     icon: <Globe2 className="w-5 h-5" />,
     tab: 'satellites',
-    actionLabel: 'عرض الأقمار',
+    actionLabel: 'الأقمار والترددات',
     accent: true,
   },
   {
     num: '3',
-    title: 'السوفتات وشفرات BISS',
-    desc: 'ابحث بسرعة عن أحدث ملفات السوفت وشفرات BISS عبر مصراوي سات ومنتديات السات وقنوات تليجرام وفيسبوك مع تصدير SoftCam.Key.',
+    title: 'موسوعة الأجهزة والسوفتات والشفرات',
+    desc: 'استعرض أجهزة الرسيفر والشاشات والسات فيندر، ابحث عن السوفتات وملفات القنوات، وأدر الأكواد وطرق التشفير والقوائم السرية.',
     icon: <Cpu className="w-5 h-5" />,
     tab: 'firmware',
-    actionLabel: 'تصفح السوفتات',
+    actionLabel: 'السوفتات والملفات',
   },
   {
     num: '4',
-    title: 'الحفظ والتصدير بنفس الصيغة',
-    desc: 'اضغط «حفظ وتنزيل» لتعديل الأسماء مباشرة داخل نفس ملف الريسيفر الأصلي دون تغيير تردداته، أو اختر «حفظ بكل الصيغ» (XML / CSV / M3U / Enigma2).',
+    title: 'أدوات EditSat AI والتراجع الكامل',
+    desc: 'افحص الملف قبل الحفظ، اضبط الطبق، حوّل شعار الإقلاع، واسترجع النسخة الأصلية أو تراجع عن أي خطوة من سجل التعديلات.',
     icon: <Download className="w-5 h-5" />,
-    tab: 'channels',
-    actionLabel: 'إدارة القنوات',
+    tab: 'ai',
+    actionLabel: 'فتح أدوات AI',
   },
 ];
 
@@ -150,7 +150,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
           <div className="rounded-xl bg-[var(--sat-primary-soft)] px-3.5 py-2.5 flex items-center gap-2 text-xs font-bold sat-text-primary">
             <Languages className="w-4 h-4 shrink-0" />
-            <span>ترتيب ذكي قياسي لـ 10 مجموعات</span>
+            <span>تعريب اختياري مع معاينة ورجوع للأصل</span>
           </div>
           <div className="rounded-xl bg-[var(--sat-accent-soft)] px-3.5 py-2.5 flex items-center gap-2 text-xs font-bold sat-text-accent">
             <KeyRound className="w-4 h-4 shrink-0" />
@@ -158,7 +158,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
           </div>
           <div className="rounded-xl bg-[var(--sat-surface-muted)] px-3.5 py-2.5 flex items-center gap-2 text-xs font-bold text-[var(--sat-text)]">
             <Smartphone className="w-4 h-4 sat-text-primary shrink-0" />
-            <span>قابل للتثبيت على أندرويد وآيفون</span>
+            <span>يعمل بسلاسة على الكمبيوتر والموبايل</span>
           </div>
         </div>
 

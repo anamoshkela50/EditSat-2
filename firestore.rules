@@ -57,7 +57,7 @@ service cloud.firestore {
           'darkPrimary', 'darkAccent', 'darkDanger', 'darkCanvas',
           'defaultTheme', 'defaultViewMode', 'cardsDensity',
           'showSatellitesTab', 'showImportTab', 'showFirmwareTab', 'showBissTab',
-          'enableArabize', 'enableExportAll', 'navLabels', 'customLinks',
+          'enableArabize', 'enableExportAll', 'navLabels', 'mobileNavOrder', 'navOrder', 'customLinks',
           'updatedAt', 'updatedBy'
         ])
         && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60
@@ -93,23 +93,33 @@ service cloud.firestore {
         && (!('showBissTab' in data) || data.showBissTab is bool)
         && (!('enableArabize' in data) || data.enableArabize is bool)
         && (!('enableExportAll' in data) || data.enableExportAll is bool)
-        && (!('navLabels' in data) || (data.navLabels is map && data.navLabels.size() <= 12))
+        && (!('navLabels' in data) || (data.navLabels is map && data.navLabels.size() <= 20))
+        && (!('mobileNavOrder' in data) || (data.mobileNavOrder is list && data.mobileNavOrder.size() <= 6))
+        && (!('navOrder' in data) || (data.navOrder is list && data.navOrder.size() <= 20))
         && (!('customLinks' in data) || (data.customLinks is list && data.customLinks.size() <= 12));
     }
 
     function isValidAccessCode(data) {
       return data.keys().hasAll(['codeHash', 'mask', 'active', 'deviceId', 'createdAt', 'createdBy'])
         && data.keys().hasOnly([
-          'codeHash', 'mask', 'label', 'active', 'expiresAt',
-          'deviceId', 'lastUsedAt', 'createdAt', 'updatedAt', 'createdBy'
+          'codeHash', 'plainCode', 'mask', 'label', 'active', 'expiresAt',
+          'deviceId', 'boundIp', 'lastIp', 'receiverType', 'durationDays', 'renewCount', 'lastRenewedAt',
+          'lastUsedAt', 'createdAt', 'updatedAt', 'createdBy'
         ])
         && isValidCodeHash(data.codeHash)
+        && (!('plainCode' in data) || (data.plainCode is string && data.plainCode.size() <= 64))
         && data.mask is string && data.mask.size() >= 4 && data.mask.size() <= 32
         && data.active is bool
         && data.deviceId is string && data.deviceId.size() <= 128
+        && (!('boundIp' in data) || (data.boundIp is string && data.boundIp.size() <= 64))
+        && (!('lastIp' in data) || (data.lastIp is string && data.lastIp.size() <= 64))
         && data.createdAt is timestamp
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
         && (!('label' in data) || (data.label is string && data.label.size() <= 80))
+        && (!('receiverType' in data) || (data.receiverType is string && data.receiverType.size() <= 60))
+        && (!('durationDays' in data) || data.durationDays == null || (data.durationDays is number && data.durationDays >= 0 && data.durationDays <= 36500))
+        && (!('renewCount' in data) || (data.renewCount is number && data.renewCount >= 0 && data.renewCount <= 10000))
+        && (!('lastRenewedAt' in data) || data.lastRenewedAt == null || data.lastRenewedAt is timestamp)
         && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
         && (!('lastUsedAt' in data) || data.lastUsedAt == null || data.lastUsedAt is timestamp)
         && (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp);
@@ -159,6 +169,85 @@ service cloud.firestore {
         && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400));
     }
 
+    function isValidSatelliteEntry(data) {
+      return data.keys().hasAll(['name', 'orbitalPosition', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'arabicName', 'orbitalPosition', 'coverage',
+          'transponders', 'updatedDate', 'createdBy', 'createdAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.orbitalPosition is string && data.orbitalPosition.size() >= 1 && data.orbitalPosition.size() <= 32
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && (!('id' in data) || isValidId(data.id))
+        && (!('arabicName' in data) || (data.arabicName is string && data.arabicName.size() <= 100))
+        && (!('coverage' in data) || (data.coverage is string && data.coverage.size() <= 120))
+        && (!('transponders' in data) || (data.transponders is list && data.transponders.size() <= 200))
+        && (!('updatedDate' in data) || (data.updatedDate is string && data.updatedDate.size() <= 40));
+    }
+
+    function isValidDeviceEntry(data) {
+      return data.keys().hasAll(['brand', 'model', 'category', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'brand', 'model', 'normalizedModel', 'category', 'era',
+          'chipset', 'system', 'supportedFormats', 'latestFirmware',
+          'releaseDate', 'changelog', 'updateInstructions', 'secretMenuCode',
+          'sourceUrl', 'notes', 'createdBy', 'createdAt'
+        ])
+        && data.brand is string && data.brand.size() >= 1 && data.brand.size() <= 80
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && (!('id' in data) || isValidId(data.id))
+        && (!('normalizedModel' in data) || (data.normalizedModel is string && data.normalizedModel.size() <= 120))
+        && (!('era' in data) || (data.era == 'SD' || data.era == 'HD' || data.era == '4K' || data.era == 'Smart'))
+        && (!('chipset' in data) || (data.chipset is string && data.chipset.size() <= 100))
+        && (!('system' in data) || (data.system is string && data.system.size() <= 80))
+        && (!('supportedFormats' in data) || (data.supportedFormats is list && data.supportedFormats.size() <= 20))
+        && (!('latestFirmware' in data) || (data.latestFirmware is string && data.latestFirmware.size() <= 80))
+        && (!('releaseDate' in data) || (data.releaseDate is string && data.releaseDate.size() <= 40))
+        && (!('changelog' in data) || (data.changelog is string && data.changelog.size() <= 600))
+        && (!('updateInstructions' in data) || (data.updateInstructions is string && data.updateInstructions.size() <= 800))
+        && (!('secretMenuCode' in data) || (data.secretMenuCode is string && data.secretMenuCode.size() <= 120))
+        && (!('sourceUrl' in data) || isSafeUrl(data.sourceUrl))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 600));
+    }
+
+    function isValidEncryptionGuide(data) {
+      return data.keys().hasAll(['title', 'system', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'system', 'receiverBrand', 'remoteCombo',
+          'steps', 'notes', 'updatedDate', 'createdBy', 'createdAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.system is string && data.system.size() >= 1 && data.system.size() <= 60
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && (!('id' in data) || isValidId(data.id))
+        && (!('receiverBrand' in data) || (data.receiverBrand is string && data.receiverBrand.size() <= 100))
+        && (!('remoteCombo' in data) || (data.remoteCombo is string && data.remoteCombo.size() <= 160))
+        && (!('steps' in data) || (data.steps is string && data.steps.size() <= 1000))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && (!('updatedDate' in data) || (data.updatedDate is string && data.updatedDate.size() <= 40));
+    }
+
+    function isValidSortingTemplate(data) {
+      return data.keys().hasAll(['name', 'categoriesOrder', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'targetPlatform',
+          'categoriesOrder', 'updatedDate', 'createdBy', 'createdAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.categoriesOrder is list && data.categoriesOrder.size() >= 1 && data.categoriesOrder.size() <= 30
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && (!('id' in data) || isValidId(data.id))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && (!('targetPlatform' in data) || (data.targetPlatform is string && data.targetPlatform.size() <= 40))
+        && (!('updatedDate' in data) || (data.updatedDate is string && data.updatedDate.size() <= 40));
+    }
+
     // Connection test doc
     match /test/{docId} {
       allow get: if docId == 'connection';
@@ -191,10 +280,16 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
         ) || (
-          incoming().diff(existing()).affectedKeys().hasOnly(['deviceId', 'lastUsedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['deviceId', 'boundIp', 'lastIp', 'lastUsedAt'])
           && existing().active == true
           && (existing().expiresAt == null || existing().expiresAt > request.time)
           && (existing().deviceId == '' || existing().deviceId == incoming().deviceId)
+          && (
+            !('boundIp' in incoming())
+            || !('boundIp' in existing())
+            || existing().boundIp == ''
+            || existing().boundIp == incoming().boundIp
+          )
           && incoming().deviceId is string
           && incoming().deviceId.size() >= 8
           && incoming().deviceId.size() <= 128
@@ -236,6 +331,74 @@ service cloud.firestore {
         && incoming().pinnedBy == existing().pinnedBy
         && incoming().createdAt == existing().createdAt;
       allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // Updatable satellite encyclopedia (public read, admin write)
+    match /satelliteEntries/{satId} {
+      allow get: if isValidId(satId);
+      allow list: if resource.data.name is string;
+      allow create: if isAdmin()
+        && isValidId(satId)
+        && isValidSatelliteEntry(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(satId)
+        && isValidSatelliteEntry(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(satId);
+    }
+
+    // Updatable devices/receivers encyclopedia (public read, admin write)
+    match /deviceEntries/{deviceId} {
+      allow get: if isValidId(deviceId);
+      allow list: if resource.data.brand is string;
+      allow create: if isAdmin()
+        && isValidId(deviceId)
+        && isValidDeviceEntry(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(deviceId)
+        && isValidDeviceEntry(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(deviceId);
+    }
+
+    // Updatable encryption methods and secret receiver menu guides
+    match /encryptionGuides/{guideId} {
+      allow get: if isValidId(guideId);
+      allow list: if resource.data.title is string;
+      allow create: if isAdmin()
+        && isValidId(guideId)
+        && isValidEncryptionGuide(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(guideId)
+        && isValidEncryptionGuide(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(guideId);
+    }
+
+    // Updatable global unified channel sorting templates
+    match /sortingTemplates/{templateId} {
+      allow get: if isValidId(templateId);
+      allow list: if resource.data.name is string;
+      allow create: if isAdmin()
+        && isValidId(templateId)
+        && isValidSortingTemplate(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(templateId)
+        && isValidSortingTemplate(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(templateId);
     }
   }
 }

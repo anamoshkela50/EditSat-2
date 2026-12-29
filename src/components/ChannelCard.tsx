@@ -29,108 +29,99 @@ export const ChannelCard: React.FC<ChannelItemProps> = React.memo(
     const isDev = Boolean(channel.isDeveloperChannel);
     return (
       <div
-        className={`sat-card sat-card-interactive rounded-2xl ${compact ? 'p-3' : 'p-3.5 sm:p-4'} ${
+        className={`sat-card sat-card-interactive rounded-xl ${
+          compact ? 'px-2 py-1.5' : 'px-2.5 py-2'
+        } ${
           selected ? 'border-[var(--sat-primary)] bg-[var(--sat-primary-soft)]/50' : ''
         } ${isDev ? 'border-amber-300/80 dark:border-amber-600/50' : ''}`}
       >
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="flex items-start gap-2.5 min-w-0 flex-1">
-            <input
-              type="checkbox"
-              checked={selected}
-              onChange={() => onToggleSelect(channel.id)}
-              aria-label={`تحديد ${channel.name}`}
-              className="mt-1 w-4 h-4 rounded accent-[var(--sat-primary)] shrink-0 cursor-pointer"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="font-mono-data text-xs font-bold text-[var(--sat-text-muted)] shrink-0">
-                  #{index + 1}
-                </span>
-                <h3 className="text-base font-extrabold truncate text-[var(--sat-text)]">
-                  {channel.name}
-                </h3>
-                {channel.locked && <Lock className="w-3.5 h-3.5 sat-text-accent shrink-0" />}
-              </div>
+        <div className="flex items-center gap-2 min-w-0">
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={() => onToggleSelect(channel.id)}
+            aria-label={`تحديد ${channel.name}`}
+            className="w-4 h-4 rounded accent-[var(--sat-primary)] shrink-0 cursor-pointer"
+          />
 
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--sat-text-muted)]">
-                <span className={isDev ? 'font-bold sat-text-accent' : ''}>
-                  {channel.provider}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{channel.category}</span>
-                <span aria-hidden="true">·</span>
-                <span>{channel.type === 'radio' ? 'راديو' : 'تلفزيون'}</span>
-                <span aria-hidden="true">·</span>
-                <span className={`font-bold ${channel.quality === 'SD' ? 'text-[var(--sat-text-muted)]' : 'sat-text-primary'}`}>
+          <span className="font-mono-data text-[11px] font-bold text-[var(--sat-text-muted)] w-7 text-center shrink-0 tabular-nums">
+            {index + 1}
+          </span>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h3 className="text-[13px] sm:text-sm font-extrabold truncate text-[var(--sat-text)] leading-tight">
+                {channel.name}
+              </h3>
+              {channel.locked && <Lock className="w-3 h-3 sat-text-accent shrink-0" />}
+              {channel.quality !== 'SD' && (
+                <span className="text-[10px] font-bold sat-text-primary shrink-0 leading-none">
                   {channel.quality}
                 </span>
-              </div>
-
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-[var(--sat-text-muted)]">
-                <span className="truncate max-w-[160px]">{channel.satelliteName}</span>
-                <span aria-hidden="true">·</span>
-                <span dir="ltr" className="font-mono-data font-semibold text-[var(--sat-text)]">
-                  {channel.polar} {channel.frequency}/{channel.symbolRate}
-                </span>
-              </div>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-[var(--sat-text-muted)] leading-tight mt-0.5 truncate">
+              <span dir="ltr" className="font-mono-data font-semibold text-[var(--sat-text)]/80 shrink-0">
+                {channel.frequency > 0 ? `${channel.frequency} ${channel.polar}` : '—'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate">{channel.satelliteName}</span>
             </div>
           </div>
-        </div>
 
-        {/* Clean touch-friendly action row */}
-        <div className={`flex items-center gap-1.5 ${compact ? 'mt-2.5 pt-2' : 'mt-3 pt-2.5'} border-t border-[var(--sat-border)]`}>
-          <button
-            type="button"
-            onClick={() => onDelete(channel.id)}
-            aria-label="حذف"
-            title="حذف"
-            className="min-h-[38px] min-w-[40px] rounded-xl sat-btn-soft-danger flex items-center justify-center active:scale-95 transition"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onEdit(channel)}
-            aria-label="تعديل"
-            title="تعديل"
-            className="min-h-[38px] min-w-[40px] rounded-xl sat-btn-soft-primary flex items-center justify-center active:scale-95 transition"
-          >
-            <Pencil className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onMove(channel.id, 'down')}
-            disabled={isDev}
-            aria-label="تحريك لأسفل"
-            title="تحريك لأسفل"
-            className="min-h-[38px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:brightness-95 active:scale-95 transition disabled:opacity-40"
-          >
-            <ChevronDown className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onMove(channel.id, 'up')}
-            disabled={isDev}
-            aria-label="تحريك لأعلى"
-            title="تحريك لأعلى"
-            className="min-h-[38px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:brightness-95 active:scale-95 transition disabled:opacity-40"
-          >
-            <ChevronUp className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onToggleFav(channel.id)}
-            aria-label="مفضلة"
-            title="مفضلة"
-            className="mr-auto min-h-[38px] min-w-[40px] rounded-xl flex items-center justify-center hover:bg-[var(--sat-surface-muted)] transition"
-          >
-            <Star
-              className={`w-4 h-4 ${
-                channel.favorite ? 'fill-amber-400 text-amber-500' : 'text-[var(--sat-text-muted)]'
-              }`}
-            />
-          </button>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onToggleFav(channel.id)}
+              aria-label="مفضلة"
+              title="مفضلة"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center hover:bg-[var(--sat-surface-muted)] transition cursor-pointer"
+            >
+              <Star
+                className={`w-3.5 h-3.5 ${
+                  channel.favorite ? 'fill-amber-400 text-amber-500' : 'text-[var(--sat-text-muted)]'
+                }`}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => onMove(channel.id, 'up')}
+              disabled={isDev}
+              aria-label="تحريك لأعلى"
+              title="تحريك لأعلى"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sat-surface-muted flex items-center justify-center hover:brightness-95 active:scale-95 transition disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onMove(channel.id, 'down')}
+              disabled={isDev}
+              aria-label="تحريك لأسفل"
+              title="تحريك لأسفل"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sat-surface-muted flex items-center justify-center hover:brightness-95 active:scale-95 transition disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onEdit(channel)}
+              aria-label="تعديل"
+              title="تعديل"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sat-btn-soft-primary flex items-center justify-center active:scale-95 transition cursor-pointer"
+            >
+              <Pencil className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onDelete(channel.id)}
+              aria-label="حذف"
+              title="حذف"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sat-btn-soft-danger flex items-center justify-center active:scale-95 transition cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
         </div>
       </div>
     );

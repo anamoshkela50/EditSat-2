@@ -289,9 +289,6 @@ export const BissView: React.FC<BissViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-extrabold">شفرات BISS</h2>
-            <p className="text-xs text-[var(--sat-text-muted)] mt-0.5">
-              ابحث عن أحدث الشفرات وانسخها مباشرة أو صدّرها كملف SoftCam.Key جاهز للريسيفر.
-            </p>
           </div>
           {allForExport.length > 0 && (
             <button

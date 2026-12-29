@@ -45,9 +45,6 @@ export const ImportView: React.FC<ImportViewProps> = ({
       <div className="sat-card rounded-2xl p-5 sm:p-6 space-y-5">
         <div>
           <h2 className="text-lg font-extrabold">استيراد ملف القنوات</h2>
-          <p className="text-xs text-[var(--sat-text-muted)] mt-0.5">
-            يدعم جميع الصيغ والأرشيفات (RAR / ZIP / GZ / BIN / ABS / DB / XML / SDX / lamedb / .tv / .radio / .service / CSV / TXT / M3U / JSON).
-          </p>
         </div>
 
         {/* Receiver & Encoding Pre-upload selectors */}
@@ -113,10 +110,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
             {importing ? <Loader2 className="w-7 h-7 animate-spin" /> : <FileUp className="w-7 h-7" />}
           </div>
           <p className="text-sm font-extrabold">
-            {importing ? 'جارٍ قراءة الملف وفحص الجداول والترميز...' : 'اضغط لاختيار ملف القنوات أو اسحبه هنا'}
-          </p>
-          <p className="text-xs text-[var(--sat-text-muted)] mt-1">
-            يقبل أي امتداد دون قيود ويحافظ على الترتيب واللغة الأصلية.
+            {importing ? 'جارٍ قراءة الملف...' : 'اضغط لاختيار ملف القنوات أو اسحبه هنا'}
           </p>
         </div>
 

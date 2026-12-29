@@ -9,50 +9,79 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
   ChevronLeft,
+  ChevronRight,
+  CopyCheck,
   Cpu,
   Download,
   FileUp,
   FolderArchive,
-  FolderDown,
+  GitMerge,
   Globe2,
+  Hash,
   HelpCircle,
+  History,
   KeyRound,
   Languages,
   LayoutGrid,
   List,
   ListOrdered,
   Loader2,
+  Lock,
   LogOut,
+  Menu,
   Moon,
+  Pin,
   Plus,
-  Radio,
+  Redo2,
   RotateCcw,
   Search,
+  Send,
   Shield,
-  StopCircle,
+  Sparkles,
+  Star,
   Sun,
   Trash2,
   Tv,
+  Undo2,
   X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BissView } from './components/BissView';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { AiSuiteView } from './components/AiSuiteView';
+import { ArabizeView } from './components/ArabizeView';
 import { ChannelCard, ChannelTableRow } from './components/ChannelCard';
 import { ChannelListsView } from './components/ChannelListsView';
 import { ChannelModal } from './components/ChannelModal';
+import { CodesEncryptionView } from './components/CodesEncryptionView';
 import { ContactFooter } from './components/ContactFooter';
+import { ConverterView } from './components/ConverterView';
+import { DevicesDbView } from './components/DevicesDbView';
+import { DuplicatesView } from './components/DuplicatesView';
 import { FirmwareView } from './components/FirmwareView';
-import { FrequenciesView } from './components/FrequenciesView';
 import { GuideModal } from './components/GuideModal';
+import { HistoryView } from './components/HistoryView';
 import { ImportView } from './components/ImportView';
 import { LoginScreen } from './components/LoginScreen';
+import { MergeFilesView } from './components/MergeFilesView';
 import { OwnerPanel } from './components/OwnerPanel';
-import { OfflineIndicator, PWAInstallBanner, PWAInstallButton } from './components/PWAInstallButton';
-import { SatellitesView } from './components/SatellitesView';
-import { arabizeWithDictionary, guessCategory, smartSortChannels } from './lib/arabizeDictionary';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import {
+  applyMasterReferenceOrder,
+  clearMasterReference,
+  loadMasterReference,
+  saveMasterReference,
+  type MasterRefOrder,
+} from './lib/offlineCatalog';
+import { SatellitesEncyclopediaView } from './components/SatellitesEncyclopediaView';
+import { TransferSatelliteView } from './components/TransferSatelliteView';
+import { UnifiedSortView } from './components/UnifiedSortView';
+import { guessCategory, smartSortChannels } from './lib/arabizeDictionary';
 import { auth, db, isOwnerEmail, testConnection } from './lib/firebase';
 import {
   exportAsCsv,
@@ -68,7 +97,12 @@ import {
   parseReceiverBytes,
   parseReceiverFile,
 } from './lib/receiverParser';
-import { ensureDeveloperChannelOnSatellites, isArabicText, makeId, sanitizeExternalUrl } from './lib/utils';
+import {
+  ensureDeveloperChannelOnSatellites,
+  getOrCreateDeviceId,
+  makeId,
+  sanitizeExternalUrl,
+} from './lib/utils';
 import {
   CHANNEL_CATEGORIES,
   DEFAULT_APP_CONFIG,
@@ -81,6 +115,7 @@ import {
   type EncodingOption,
   type FirmwareItem,
   type FrequencyItem,
+  type HistoryLogEntry,
   type ParsedDataset,
   type Polarization,
   type ReceiverProfileId,
@@ -92,33 +127,43 @@ const LS_DATA_KEY = 'satnexus_workspace_v1';
 const LS_THEME_KEY = 'satnexus_theme_v1';
 const LS_LOCAL_FW_KEY = 'satnexus_local_fw_v1';
 const LS_LOCAL_BISS_KEY = 'satnexus_local_biss_v1';
+const LS_HISTORY_KEY = 'editsat_history_v1';
+const LS_SIDEBAR_KEY = 'editsat_sidebar_collapsed_v1';
 
 const PAGE_STEP = 60;
+const MAX_UNDO_STEPS = 25;
+const MAX_HISTORY_LOGS = 80;
 
-function buildInitialWorkspace(developerName: string, devChannelName: string) {
-  const nile: Satellite = { id: 'sat_nilesat', name: 'Nilesat 7°W', position: '7.0°W' };
-  const badr: Satellite = { id: 'sat_badr', name: 'Badr 26°E', position: '26.0°E' };
-  const sats = [nile, badr];
-  const rawChannels: Channel[] = [
-    { id: 'c1', order: 1, name: 'المجد قرآن', satelliteId: nile.id, satelliteName: nile.name, frequency: 12054, symbolRate: 27500, polar: 'V', type: 'tv', quality: 'SD', category: 'دينية', provider: developerName, favorite: true, locked: false, scrambled: false },
-    { id: 'c2', order: 2, name: 'مصر قرآن', satelliteId: nile.id, satelliteName: nile.name, frequency: 11862, symbolRate: 27500, polar: 'V', type: 'tv', quality: 'SD', category: 'دينية', provider: developerName, favorite: true, locked: false, scrambled: false },
-    { id: 'c3', order: 3, name: 'السعودية قرآن HD', satelliteId: nile.id, satelliteName: nile.name, frequency: 12284, symbolRate: 27500, polar: 'V', type: 'tv', quality: 'HD', category: 'دينية', provider: developerName, favorite: true, locked: false, scrambled: false },
-    { id: 'c4', order: 4, name: 'Spacetoon', satelliteId: nile.id, satelliteName: nile.name, frequency: 11785, symbolRate: 27500, polar: 'V', type: 'tv', quality: 'SD', category: 'أطفال', provider: developerName, favorite: false, locked: false, scrambled: false },
-    { id: 'c5', order: 5, name: 'DMC Drama HD', satelliteId: nile.id, satelliteName: nile.name, frequency: 12092, symbolRate: 27500, polar: 'V', type: 'tv', quality: 'HD', category: 'دراما', provider: developerName, favorite: false, locked: false, scrambled: false },
-    { id: 'c6', order: 6, name: 'Rotana Cinema HD', satelliteId: nile.id, satelliteName: nile.name, frequency: 12226, symbolRate: 27500, polar: 'H', type: 'tv', quality: 'HD', category: 'أفلام', provider: developerName, favorite: false, locked: false, scrambled: false },
-    { id: 'c7', order: 7, name: 'On Time Sports 1 HD', satelliteId: nile.id, satelliteName: nile.name, frequency: 11861, symbolRate: 27500, polar: 'V', type: 'tv', quality: 'HD', category: 'رياضة', provider: developerName, favorite: false, locked: false, scrambled: false },
-    { id: 'c8', order: 8, name: 'Al Jazeera HD', satelliteId: badr.id, satelliteName: badr.name, frequency: 12034, symbolRate: 27500, polar: 'H', type: 'tv', quality: 'HD', category: 'أخبار', provider: developerName, favorite: false, locked: false, scrambled: false },
-  ];
-  return {
-    satellites: sats,
-    channels: ensureDeveloperChannelOnSatellites(rawChannels, sats, devChannelName, developerName, true),
-  };
+interface WorkspaceSnapshot {
+  satellites: Satellite[];
+  channels: Channel[];
+  label: string;
 }
 
 interface ToastState {
   id: number;
   message: string;
   type: 'success' | 'error' | 'info';
+}
+
+interface NavItemDef {
+  id: AppTab;
+  label: string;
+  shortLabel: string;
+  icon: React.FC<{ className?: string }>;
+  group: 'editor' | 'encyclopedia' | 'tools' | 'owner';
+}
+
+function buildInitialWorkspace(_developerName: string) {
+  return { satellites: [] as Satellite[], channels: [] as Channel[] };
+}
+
+function cloneSnapshot(satellites: Satellite[], channels: Channel[], label: string): WorkspaceSnapshot {
+  return {
+    satellites: satellites.map((s) => ({ ...s })),
+    channels: channels.map((c) => ({ ...c })),
+    label,
+  };
 }
 
 export default function App() {
@@ -133,6 +178,7 @@ export default function App() {
     return null;
   });
   const [authReady, setAuthReady] = useState(false);
+  const [verifiedOwnerUid, setVerifiedOwnerUid] = useState<string | null>(null);
 
   // Theme
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -146,17 +192,43 @@ export default function App() {
     return false;
   });
 
-  // Navigation
+  // Navigation & Shell (land directly on the first screen: satellites)
   const [activeTab, setActiveTab] = useState<AppTab>('satellites');
+  const [satWorkspaceFocusKey, setSatWorkspaceFocusKey] = useState(0);
+  const [firmwareSubTab, setFirmwareSubTab] = useState<'firmware' | 'channellists'>('firmware');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LS_SIDEBAR_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showMoreDrawer, setShowMoreDrawer] = useState(false);
+  const [showImportDrawer, setShowImportDrawer] = useState(false);
+  const [showArabizeModal, setShowArabizeModal] = useState(false);
+  const [masterRef, setMasterRef] = useState<MasterRefOrder | null>(() => loadMasterReference());
   const [toast, setToast] = useState<ToastState | null>(null);
 
-  // Workspace Data (Satellites & Channels)
+  // Workspace Data
   const [satellites, setSatellites] = useState<Satellite[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [dataset, setDataset] = useState<ParsedDataset | null>(null);
   const [profile, setProfile] = useState<ReceiverProfileId>('auto');
   const [encoding, setEncoding] = useState<EncodingOption>('auto');
   const [importing, setImporting] = useState(false);
+
+  // Undo / Redo / Original Snapshot / History Log
+  const [undoStack, setUndoStack] = useState<WorkspaceSnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<WorkspaceSnapshot[]>([]);
+  const [originalSnapshot, setOriginalSnapshot] = useState<WorkspaceSnapshot | null>(null);
+  const [historyLogs, setHistoryLogs] = useState<HistoryLogEntry[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LS_HISTORY_KEY) || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
 
   // Channel View & Filtering
   const [selectedSatId, setSelectedSatId] = useState<string>('all');
@@ -179,12 +251,7 @@ export default function App() {
     }
   });
 
-  // Arabization state (Unified letter-by-letter + AI with Cancel)
-  const [aiArabizing, setAiArabizing] = useState(false);
-  const [aiProgress, setAiProgress] = useState({ done: 0, total: 0 });
-  const arabizeAbortRef = useRef<AbortController | null>(null);
-
-  // Pinned Firmware & BISS (Global from Firestore + Local from localStorage)
+  // Pinned Firmware & BISS (Global + Local)
   const [globalFirmware, setGlobalFirmware] = useState<FirmwareItem[]>([]);
   const [localFirmware, setLocalFirmware] = useState<FirmwareItem[]>(() => {
     try {
@@ -210,33 +277,56 @@ export default function App() {
     }, 4000);
   }, []);
 
-  // Load workspace from localStorage once
+  const appendLog = useCallback(
+    (action: string, details: string, channelCount: number, satelliteCount: number, fileName?: string) => {
+      const entry: HistoryLogEntry = {
+        id: makeId('log'),
+        timestamp: new Date().toISOString(),
+        action,
+        details,
+        fileName,
+        channelCount,
+        satelliteCount,
+      };
+      setHistoryLogs((prev) => [entry, ...prev].slice(0, MAX_HISTORY_LOGS));
+    },
+    []
+  );
+
+  // Persist history logs (metadata only)
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_HISTORY_KEY, JSON.stringify(historyLogs));
+    } catch {
+      // ignore
+    }
+  }, [historyLogs]);
+
+  // Persist sidebar state
+  useEffect(() => {
+    try {
+      localStorage.setItem(LS_SIDEBAR_KEY, sidebarCollapsed ? '1' : '0');
+    } catch {
+      // ignore
+    }
+  }, [sidebarCollapsed]);
+
+  // Load workspace from localStorage once (strictly preserving saved order)
   useEffect(() => {
     try {
       const saved = localStorage.getItem(LS_DATA_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as { satellites: Satellite[]; channels: Channel[] };
-        if (Array.isArray(parsed.satellites) && Array.isArray(parsed.channels)) {
+        if (Array.isArray(parsed.satellites) && Array.isArray(parsed.channels) && parsed.channels.length > 0) {
           setSatellites(parsed.satellites);
-          setChannels(
-            ensureDeveloperChannelOnSatellites(
-              parsed.channels,
-              parsed.satellites,
-              DEFAULT_APP_CONFIG.developerChannelName,
-              DEFAULT_APP_CONFIG.developerName,
-              DEFAULT_APP_CONFIG.autoAddDevChannel
-            )
-          );
+          setChannels(parsed.channels);
           return;
         }
       }
     } catch {
       // ignore
     }
-    const init = buildInitialWorkspace(
-      DEFAULT_APP_CONFIG.developerName,
-      DEFAULT_APP_CONFIG.developerChannelName
-    );
+    const init = buildInitialWorkspace(DEFAULT_APP_CONFIG.developerName);
     setSatellites(init.satellites);
     setChannels(init.channels);
   }, []);
@@ -254,7 +344,7 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [satellites, channels]);
 
-  // Debounced search query for fast filtering
+  // Debounced search query
   useEffect(() => {
     const t = window.setTimeout(() => {
       setSearchQuery(searchInput.trim().toLowerCase());
@@ -298,7 +388,10 @@ export default function App() {
             ...prev,
             ...data,
             appName: normalizedName,
-            navLabels: { ...prev.navLabels, ...(data.navLabels || {}) },
+            navLabels: {
+              ...DEFAULT_APP_CONFIG.navLabels,
+              ...(data.navLabels || {}),
+            },
           }));
           if (data.defaultViewMode) setViewMode(data.defaultViewMode);
         }
@@ -335,6 +428,7 @@ export default function App() {
 
     const unsub = onAuthStateChanged(auth, (user) => {
       if (user && user.emailVerified && isOwnerEmail(user.email)) {
+        setVerifiedOwnerUid(user.uid);
         const nextSession: AuthSession = {
           mode: 'owner',
           label: 'المالك',
@@ -347,28 +441,176 @@ export default function App() {
         } catch {
           // ignore
         }
+      } else {
+        setVerifiedOwnerUid(null);
+        setSession((prev) => {
+          if (prev?.mode === 'owner') {
+            try {
+              localStorage.removeItem(LS_SESSION_KEY);
+            } catch {
+              // ignore
+            }
+            return null;
+          }
+          return prev;
+        });
       }
       setAuthReady(true);
     });
+
+    // Silently verify saved access-code session against Firestore + caller IP so user stays logged in
+    const verifySavedCode = async () => {
+      try {
+        const raw = localStorage.getItem(LS_SESSION_KEY);
+        if (!raw) return;
+        const saved = JSON.parse(raw) as AuthSession;
+        if (saved.mode !== 'code' || !saved.codeHash) return;
+
+        const ref = doc(db, 'accessCodes', saved.codeHash);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) {
+          localStorage.removeItem(LS_SESSION_KEY);
+          setSession(null);
+          return;
+        }
+        const data = snap.data() as {
+          active?: boolean;
+          expiresAt?: { toMillis?: () => number } | null;
+          deviceId?: string;
+          boundIp?: string;
+        };
+        if (!data.active || (data.expiresAt?.toMillis && data.expiresAt.toMillis() < Date.now())) {
+          localStorage.removeItem(LS_SESSION_KEY);
+          setSession(null);
+          return;
+        }
+        const deviceId = getOrCreateDeviceId();
+        if (data.deviceId && data.deviceId !== deviceId) {
+          localStorage.removeItem(LS_SESSION_KEY);
+          setSession(null);
+          return;
+        }
+        let clientIp = '';
+        try {
+          const ipRes = await fetch('/api/client-ip');
+          if (ipRes.ok) {
+            const ipJson = (await ipRes.json()) as { ip?: string };
+            clientIp = String(ipJson.ip || '').trim().slice(0, 64);
+          }
+        } catch {
+          // keep session if offline
+        }
+        if (clientIp && data.boundIp && data.boundIp !== clientIp) {
+          localStorage.removeItem(LS_SESSION_KEY);
+          setSession(null);
+          return;
+        }
+        const patch: Record<string, unknown> = { deviceId, lastUsedAt: serverTimestamp() };
+        if (clientIp) {
+          patch.lastIp = clientIp;
+          if (!data.boundIp) patch.boundIp = clientIp;
+        }
+        updateDoc(ref, patch).catch(() => {});
+      } catch {
+        // keep session if offline
+      }
+    };
+    verifySavedCode();
+
     return () => unsub();
   }, []);
 
-  const isOwner = session?.mode === 'owner' && Boolean(session.ownerUid);
+  const isOwner =
+    authReady &&
+    session?.mode === 'owner' &&
+    Boolean(verifiedOwnerUid) &&
+    session.ownerUid === verifiedOwnerUid;
+
+  // History-aware workspace updater
+  const commitWorkspace = useCallback(
+    (
+      nextSatellites: Satellite[],
+      nextChannels: Channel[],
+      label: string,
+      _logType: string = 'edit',
+      fileName?: string
+    ) => {
+      setUndoStack((prev) => [
+        ...prev.slice(-(MAX_UNDO_STEPS - 1)),
+        cloneSnapshot(satellites, channels, label),
+      ]);
+      setRedoStack([]);
+      setSatellites(nextSatellites);
+      setChannels(nextChannels);
+      appendLog(
+        label,
+        `${nextChannels.length} قناة · ${nextSatellites.length} قمر`,
+        nextChannels.length,
+        nextSatellites.length,
+        fileName ?? dataset?.fileName
+      );
+    },
+    [satellites, channels, appendLog, dataset?.fileName]
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setRedoStack((r) => [...r.slice(-(MAX_UNDO_STEPS - 1)), cloneSnapshot(satellites, channels, last.label)]);
+      setSatellites(last.satellites);
+      setChannels(last.channels);
+      showToast(`تم التراجع عن: ${last.label}`, 'info');
+      return prev.slice(0, -1);
+    });
+  }, [satellites, channels, showToast]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[prev.length - 1];
+      setUndoStack((u) => [...u.slice(-(MAX_UNDO_STEPS - 1)), cloneSnapshot(satellites, channels, next.label)]);
+      setSatellites(next.satellites);
+      setChannels(next.channels);
+      showToast(`تمت الإعادة: ${next.label}`, 'info');
+      return prev.slice(0, -1);
+    });
+  }, [satellites, channels, showToast]);
+
+  const handleRestoreOriginal = useCallback(() => {
+    if (!originalSnapshot) return;
+    commitWorkspace(
+      originalSnapshot.satellites.map((s) => ({ ...s })),
+      originalSnapshot.channels.map((c) => ({ ...c })),
+      'استرجاع النسخة الأصلية للملف',
+      'restore',
+      dataset?.fileName
+    );
+    setSelectedSatId('all');
+    setSelectedIds(new Set());
+    showToast('تم استرجاع النسخة الأصلية للملف بنفس ترتيبها وأسمائها.', 'success');
+  }, [originalSnapshot, commitWorkspace, dataset?.fileName, showToast]);
 
   const handleAuthenticated = useCallback((s: AuthSession) => {
+    if (s.mode === 'owner' && s.ownerUid) {
+      setVerifiedOwnerUid(s.ownerUid);
+    } else {
+      setVerifiedOwnerUid(null);
+    }
     setSession(s);
     try {
       localStorage.setItem(LS_SESSION_KEY, JSON.stringify(s));
     } catch {
       // ignore
     }
-    setActiveTab('channels');
+    setActiveTab('satellites');
   }, []);
 
   const handleLogout = async () => {
     if (session?.mode === 'owner') {
       await signOut(auth).catch(() => {});
     }
+    setVerifiedOwnerUid(null);
     setSession(null);
     try {
       localStorage.removeItem(LS_SESSION_KEY);
@@ -412,20 +654,24 @@ export default function App() {
       enableArabize: next.enableArabize,
       enableExportAll: next.enableExportAll,
       navLabels: next.navLabels,
+      mobileNavOrder: next.mobileNavOrder && next.mobileNavOrder.length === 4 ? next.mobileNavOrder : ['satellites', 'editor', 'ai', 'devices'],
+      navOrder: next.navOrder && next.navOrder.length > 0 ? next.navOrder.slice(0, 20) : DEFAULT_APP_CONFIG.navOrder,
       customLinks: next.customLinks.slice(0, 12),
       updatedAt: serverTimestamp(),
       updatedBy: session.ownerUid,
     });
     setConfig(next);
-    setChannels((prev) =>
-      ensureDeveloperChannelOnSatellites(
-        prev,
-        satellites,
-        next.developerChannelName,
-        next.developerName,
-        next.autoAddDevChannel
-      )
-    );
+    if (next.autoAddDevChannel) {
+      setChannels((prev) =>
+        ensureDeveloperChannelOnSatellites(
+          prev,
+          satellites,
+          next.developerChannelName,
+          next.developerName,
+          true
+        )
+      );
+    }
   };
 
   // Pin / Unpin Firmware & BISS
@@ -534,7 +780,7 @@ export default function App() {
     showToast('تم إلغاء التثبيت.', 'info');
   };
 
-  // File Import & Reparse
+  // Strict File Import & Reparse (preserves exact order, language, symbols, satellites, NO auto-inserted dev channel)
   const handleFileSelected = async (file: File) => {
     setImporting(true);
     try {
@@ -543,20 +789,35 @@ export default function App() {
         encoding,
         developerName: config.developerName,
         developerChannelName: config.developerChannelName,
-        autoAddDevChannel: config.autoAddDevChannel,
+        autoAddDevChannel: false,
+        preserveOriginalStrictly: true,
       });
       setDataset(parsed);
       if (parsed.channels.length > 0) {
+        setUndoStack([]);
+        setRedoStack([]);
+        setOriginalSnapshot(cloneSnapshot(parsed.satellites, parsed.channels, `الأصل: ${parsed.fileName}`));
         setSatellites(parsed.satellites);
         setChannels(parsed.channels);
         setSelectedSatId('all');
+        setCategoryFilter('all');
+        setTypeFilter('all');
         setVisibleLimit(PAGE_STEP);
         setSelectedIds(new Set());
+        setShowImportDrawer(false);
+        appendLog(
+          'رفع ملف قنوات',
+          `${parsed.detectedFormat}`,
+          parsed.channels.length,
+          parsed.satellites.length,
+          parsed.fileName
+        );
         showToast(
-          `تم استيراد ${parsed.channels.length} قناة عبر ${parsed.satellites.length} قمر بنجاح.`,
+          `تم استيراد ${parsed.channels.length} قناة عبر ${parsed.satellites.length} قمر — تم فتح قائمة الأقمار تلقائياً.`,
           'success'
         );
-        setActiveTab('channels');
+        setSatWorkspaceFocusKey((k) => k + 1);
+        setActiveTab('satellites');
       } else {
         showToast(parsed.warnings[0] || 'تعذّر قراءة القنوات من هذا الملف.', 'error');
       }
@@ -577,15 +838,24 @@ export default function App() {
         encoding: nextEncoding,
         developerName: config.developerName,
         developerChannelName: config.developerChannelName,
-        autoAddDevChannel: config.autoAddDevChannel,
+        autoAddDevChannel: false,
+        preserveOriginalStrictly: true,
       },
       dataset.archiveSourceName
     );
     setDataset(parsed);
     if (parsed.channels.length > 0) {
+      setOriginalSnapshot(cloneSnapshot(parsed.satellites, parsed.channels, `الأصل: ${parsed.fileName}`));
       setSatellites(parsed.satellites);
       setChannels(parsed.channels);
       setSelectedSatId('all');
+      appendLog(
+        'إعادة قراءة بترميز مختلف',
+        `${parsed.encodingUsed}`,
+        parsed.channels.length,
+        parsed.satellites.length,
+        parsed.fileName
+      );
       showToast(`تمت إعادة القراءة بترميز ${parsed.encodingUsed} (${parsed.channels.length} قناة).`, 'success');
     } else {
       showToast(parsed.warnings[0] || 'لم تُكتشف قنوات واضحة بهذا الترميز.', 'error');
@@ -597,29 +867,13 @@ export default function App() {
     return inspectEncodings(dataset.rawBytes, config.developerName);
   };
 
-  // Channel mutations (always keep developer channel last on every satellite)
-  const updateChannelsWithPin = useCallback(
-    (updater: (prev: Channel[]) => Channel[], satsOverride?: Satellite[]) => {
-      const targetSats = satsOverride || satellites;
-      setChannels((prev) =>
-        ensureDeveloperChannelOnSatellites(
-          updater(prev),
-          targetSats,
-          config.developerChannelName,
-          config.developerName,
-          config.autoAddDevChannel
-        )
-      );
-    },
-    [satellites, config.developerChannelName, config.developerName, config.autoAddDevChannel]
-  );
-
+  // Channel mutations (strictly non-destructive, undoable, NO forced dev channel)
   const handleSaveChannel = (ch: Channel) => {
-    updateChannelsWithPin((prev) => {
-      const exists = prev.some((x) => x.id === ch.id);
-      if (exists) return prev.map((x) => (x.id === ch.id ? ch : x));
-      return [...prev, ch];
-    });
+    const exists = channels.some((x) => x.id === ch.id);
+    const nextChannels = exists
+      ? channels.map((x) => (x.id === ch.id ? ch : x))
+      : [...channels, { ...ch, originalName: ch.originalName || ch.name }];
+    commitWorkspace(satellites, nextChannels, exists ? `تعديل قناة: ${ch.name}` : `إضافة قناة: ${ch.name}`, 'edit');
     setShowChannelModal(false);
     setEditingChannel(null);
     showToast('تم حفظ القناة.', 'success');
@@ -634,17 +888,11 @@ export default function App() {
         satKey.includes(s.name.toLowerCase()) ||
         s.name.toLowerCase().includes(satKey.split(' ')[0])
     );
+    const nextSats = matchedSat
+      ? satellites
+      : [...satellites, (matchedSat = { id: makeId('sat'), name: targetSatName, position: '' })];
 
-    const nextSats = matchedSat ? satellites : [
-      ...satellites,
-      (matchedSat = { id: makeId('sat'), name: targetSatName, position: '' }),
-    ];
-
-    if (nextSats !== satellites) {
-      setSatellites(nextSats);
-    }
-
-    const freqNum = Number(String(item.frequency).replace(/[^\d]/g, '')) || 11000;
+    const freqNum = Number(String(item.frequency).replace(/[^\d]/g, '')) || 0;
     const srNum = Number(String(item.symbolRate).replace(/[^\d]/g, '')) || 27500;
     const polarUpper = String(item.polar || 'H').toUpperCase();
     const polar: Polarization = polarUpper === 'V' || polarUpper === 'L' || polarUpper === 'R' ? polarUpper : 'H';
@@ -656,6 +904,7 @@ export default function App() {
       id: makeId('ch'),
       order: channels.length + 1,
       name: item.channelName.trim(),
+      originalName: item.channelName.trim(),
       satelliteId: matchedSat.id,
       satelliteName: matchedSat.name,
       frequency: freqNum,
@@ -670,60 +919,116 @@ export default function App() {
       scrambled: Boolean(item.encryption && !/مفتوح|fta/i.test(item.encryption)),
     };
 
-    setChannels((prev) =>
-      ensureDeveloperChannelOnSatellites(
-        [...prev, newChannel],
-        nextSats,
-        config.developerChannelName,
-        config.developerName,
-        config.autoAddDevChannel
-      )
-    );
-    showToast(`تمت إضافة "${newChannel.name}" (${freqNum} ${polar} ${srNum}) لقائمة القنوات.`, 'success');
+    commitWorkspace(nextSats, [...channels, newChannel], `إضافة قناة من الترددات: ${newChannel.name}`, 'edit');
+    showToast(`تمت إضافة "${newChannel.name}" (${freqNum} ${polar} ${srNum}).`, 'success');
   };
 
   const handleDeleteChannel = useCallback(
     (id: string) => {
-      updateChannelsWithPin((prev) => prev.filter((c) => c.id !== id));
+      const target = channels.find((c) => c.id === id);
+      commitWorkspace(
+        satellites,
+        channels.filter((c) => c.id !== id),
+        `حذف قناة: ${target?.name || ''}`,
+        'delete'
+      );
       setSelectedIds((prev) => {
         const next = new Set(prev);
         next.delete(id);
         return next;
       });
     },
-    [updateChannelsWithPin]
+    [satellites, channels, commitWorkspace]
   );
 
   const handleBulkDelete = () => {
     if (selectedIds.size === 0) return;
-    updateChannelsWithPin((prev) => prev.filter((c) => !selectedIds.has(c.id)));
-    showToast(`تم حذف ${selectedIds.size} قناة.`, 'success');
+    const count = selectedIds.size;
+    commitWorkspace(
+      satellites,
+      channels.filter((c) => !selectedIds.has(c.id)),
+      `حذف ${count} قناة محددة`,
+      'delete'
+    );
+    showToast(`تم حذف ${count} قناة.`, 'success');
     setSelectedIds(new Set());
+  };
+
+  const handleBulkToggleFav = () => {
+    if (selectedIds.size === 0) return;
+    const anyNotFav = channels.some((c) => selectedIds.has(c.id) && !c.favorite);
+    commitWorkspace(
+      satellites,
+      channels.map((c) => (selectedIds.has(c.id) ? { ...c, favorite: anyNotFav } : c)),
+      anyNotFav ? `إضافة ${selectedIds.size} قناة للمفضلة` : `إزالة ${selectedIds.size} قناة من المفضلة`,
+      'edit'
+    );
+    showToast(anyNotFav ? 'تمت إضافة المحدد للمفضلة.' : 'تمت إزالة المحدد من المفضلة.', 'success');
+  };
+
+  const handleBulkToggleLock = () => {
+    if (selectedIds.size === 0) return;
+    const anyUnlocked = channels.some((c) => selectedIds.has(c.id) && !c.locked);
+    commitWorkspace(
+      satellites,
+      channels.map((c) => (selectedIds.has(c.id) ? { ...c, locked: anyUnlocked } : c)),
+      anyUnlocked ? `قفل ${selectedIds.size} قناة` : `إلغاء قفل ${selectedIds.size} قناة`,
+      'edit'
+    );
+    showToast(anyUnlocked ? 'تم قفل القنوات المحددة.' : 'تم فتح قفل القنوات المحددة.', 'success');
+  };
+
+  const handleBulkRenumber = () => {
+    const next = channels.map((c, idx) => ({ ...c, order: idx + 1 }));
+    commitWorkspace(satellites, next, 'إعادة ترقيم القنوات تسلسلياً', 'sort');
+    showToast('تمت إعادة ترقيم القنوات بالترتيب الحالي.', 'success');
+  };
+
+  const handleBulkMove = (dir: 'up' | 'down') => {
+    if (selectedIds.size === 0) return;
+    const copy = [...channels];
+    if (dir === 'up') {
+      for (let i = 1; i < copy.length; i++) {
+        if (selectedIds.has(copy[i].id) && !selectedIds.has(copy[i - 1].id)) {
+          [copy[i - 1], copy[i]] = [copy[i], copy[i - 1]];
+        }
+      }
+    } else {
+      for (let i = copy.length - 2; i >= 0; i--) {
+        if (selectedIds.has(copy[i].id) && !selectedIds.has(copy[i + 1].id)) {
+          [copy[i + 1], copy[i]] = [copy[i], copy[i + 1]];
+        }
+      }
+    }
+    const renumbered = copy.map((c, idx) => ({ ...c, order: idx + 1 }));
+    commitWorkspace(
+      satellites,
+      renumbered,
+      dir === 'up' ? `تحريك ${selectedIds.size} قناة لأعلى` : `تحريك ${selectedIds.size} قناة لأسفل`,
+      'sort'
+    );
   };
 
   const handleMoveChannel = useCallback(
     (id: string, dir: 'up' | 'down') => {
-      updateChannelsWithPin((prev) => {
-        const idx = prev.findIndex((c) => c.id === id);
-        if (idx === -1) return prev;
-        const ch = prev[idx];
-        if (ch.isDeveloperChannel) return prev;
-        const targetIdx = dir === 'up' ? idx - 1 : idx + 1;
-        if (targetIdx < 0 || targetIdx >= prev.length) return prev;
-        if (prev[targetIdx].satelliteId !== ch.satelliteId || prev[targetIdx].isDeveloperChannel) {
-          return prev;
-        }
-        const copy = [...prev];
-        [copy[idx], copy[targetIdx]] = [copy[targetIdx], copy[idx]];
-        return copy;
-      });
+      const idx = channels.findIndex((c) => c.id === id);
+      if (idx === -1) return;
+      const targetIdx = dir === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= channels.length) return;
+      const copy = [...channels];
+      [copy[idx], copy[targetIdx]] = [copy[targetIdx], copy[idx]];
+      const renumbered = copy.map((c, i) => ({ ...c, order: i + 1 }));
+      commitWorkspace(satellites, renumbered, 'تحريك قناة', 'sort');
     },
-    [updateChannelsWithPin]
+    [satellites, channels, commitWorkspace]
   );
 
-  const handleToggleFav = useCallback((id: string) => {
-    setChannels((prev) => prev.map((c) => (c.id === id ? { ...c, favorite: !c.favorite } : c)));
-  }, []);
+  const handleToggleFav = useCallback(
+    (id: string) => {
+      setChannels((prev) => prev.map((c) => (c.id === id ? { ...c, favorite: !c.favorite } : c)));
+    },
+    []
+  );
 
   const handleToggleSelect = useCallback((id: string) => {
     setSelectedIds((prev) => {
@@ -736,182 +1041,87 @@ export default function App() {
 
   // Satellite mutations
   const handleAddSatellite = (sat: Satellite) => {
-    const nextSats = [...satellites, sat];
-    setSatellites(nextSats);
-    updateChannelsWithPin((prev) => prev, nextSats);
+    commitWorkspace([...satellites, sat], channels, `إضافة قمر: ${sat.name}`, 'edit');
     showToast(`تم إضافة القمر ${sat.name}.`, 'success');
   };
 
   const handleUpdateSatellite = (sat: Satellite) => {
     const nextSats = satellites.map((s) => (s.id === sat.id ? sat : s));
-    setSatellites(nextSats);
-    updateChannelsWithPin(
-      (prev) => prev.map((c) => (c.satelliteId === sat.id ? { ...c, satelliteName: sat.name } : c)),
-      nextSats
-    );
+    const nextChs = channels.map((c) => (c.satelliteId === sat.id ? { ...c, satelliteName: sat.name } : c));
+    commitWorkspace(nextSats, nextChs, `تعديل قمر: ${sat.name}`, 'edit');
     showToast('تم تحديث بيانات القمر.', 'success');
   };
 
   const handleDeleteSatellite = (satId: string, moveToId: string | null) => {
     const nextSats = satellites.filter((s) => s.id !== satId);
-    setSatellites(nextSats);
+    const nextChs = !moveToId
+      ? channels.filter((c) => c.satelliteId !== satId)
+      : (() => {
+          const target = nextSats.find((s) => s.id === moveToId);
+          if (!target) return channels.filter((c) => c.satelliteId !== satId);
+          return channels.map((c) =>
+            c.satelliteId === satId
+              ? { ...c, satelliteId: target.id, satelliteName: target.name }
+              : c
+          );
+        })();
     if (selectedSatId === satId) setSelectedSatId('all');
-    updateChannelsWithPin((prev) => {
-      if (!moveToId) return prev.filter((c) => c.satelliteId !== satId);
-      const target = nextSats.find((s) => s.id === moveToId);
-      if (!target) return prev.filter((c) => c.satelliteId !== satId);
-      return prev.map((c) =>
-        c.satelliteId === satId
-          ? { ...c, satelliteId: target.id, satelliteName: target.name }
-          : c
-      );
-    }, nextSats);
+    commitWorkspace(nextSats, nextChs, 'حذف قمر', 'delete');
     showToast('تم حذف القمر.', 'success');
   };
 
-  // Smart Sort using the standard 10-group family receiver order (religious -> news -> kids -> general -> drama -> movies AR/foreign -> sports -> docs -> cooking -> music)
+  // Optional Arabize apply & revert callbacks
+  const handleApplyArabizeNames = useCallback(
+    (updates: Record<string, string>, label: string) => {
+      const next = channels.map((ch) => {
+        const translated = updates[ch.id];
+        if (translated && translated !== ch.name) {
+          return { ...ch, originalName: ch.originalName || ch.name, name: translated };
+        }
+        return ch;
+      });
+      commitWorkspace(satellites, next, label, 'arabize');
+    },
+    [satellites, channels, commitWorkspace]
+  );
+
+  const handleRevertArabization = useCallback(() => {
+    let reverted = 0;
+    const next = channels.map((ch) => {
+      if (ch.originalName && ch.originalName !== ch.name) {
+        reverted++;
+        return { ...ch, name: ch.originalName };
+      }
+      return ch;
+    });
+    if (reverted > 0) {
+      commitWorkspace(satellites, next, `إرجاع ${reverted} قناة للاسم الأصلي`, 'restore');
+      showToast(`تم إرجاع ${reverted} قناة للاسم الأصلي.`, 'success');
+    } else {
+      showToast('لا توجد قنوات معرّبة لإرجاعها للأصل.', 'info');
+    }
+  }, [satellites, channels, commitWorkspace, showToast]);
+
+  const revertableCount = useMemo(
+    () => channels.filter((ch) => ch.originalName && ch.originalName !== ch.name).length,
+    [channels]
+  );
+
+  // Quick Smart Sort from editor toolbar
   const handleSmartSort = (targetSatId: string) => {
-    const scopeCount = channels.filter(
-      (c) => !c.isDeveloperChannel && (targetSatId === 'all' || c.satelliteId === targetSatId)
-    ).length;
+    const scopeCount = channels.filter((c) => targetSatId === 'all' || c.satelliteId === targetSatId).length;
     if (scopeCount === 0) {
       showToast('لا توجد قنوات لترتيبها.', 'info');
       return;
     }
-    updateChannelsWithPin((prev) => smartSortChannels(prev, targetSatId));
+    const sorted = smartSortChannels(channels, targetSatId).map((c, idx) => ({ ...c, order: idx + 1 }));
+    commitWorkspace(satellites, sorted, `ترتيب قياسي ذكي (${scopeCount} قناة)`, 'sort');
     setCategoryFilter('all');
     setVisibleLimit(PAGE_STEP);
-    showToast(
-      `تم الترتيب الذكي لـ ${scopeCount} قناة (دينية ← أخبار ← أطفال ← عامة ← دراما ← أفلام عربية وأجنبية ← رياضة ← وثائقيات ← طبخ ← أغاني).`,
-      'success'
-    );
+    showToast(`تم الترتيب القياسي لـ ${scopeCount} قناة بنجاح.`, 'success');
   };
 
-  // Unified Arabization (letter-by-letter dictionary + AI for remaining English names, batched + cancellable)
-  const runUnifiedArabize = async (targetSatId: string) => {
-    let dictChanged = 0;
-    const remainingSet = new Set<string>();
-    const pendingNames: string[] = [];
-
-    // Step 1: apply instant letter-by-letter & known acronym transliteration locally
-    const afterLocal = channels.map((ch) => {
-      if (ch.isDeveloperChannel) return ch;
-      if (targetSatId !== 'all' && ch.satelliteId !== targetSatId) return ch;
-      const translated = arabizeWithDictionary(ch.name);
-      if (translated && translated !== ch.name) {
-        dictChanged++;
-        return { ...ch, originalName: ch.originalName || ch.name, name: translated };
-      }
-      if (!isArabicText(ch.name) && !remainingSet.has(ch.name.trim().toLowerCase())) {
-        remainingSet.add(ch.name.trim().toLowerCase());
-        pendingNames.push(ch.name.trim());
-      }
-      return ch;
-    });
-
-    if (dictChanged > 0) {
-      updateChannelsWithPin(() => afterLocal);
-    }
-
-    if (pendingNames.length === 0) {
-      showToast(
-        dictChanged > 0 ? `تم تعريب ${dictChanged} قناة بنجاح.` : 'جميع القنوات عربية بالفعل!',
-        dictChanged > 0 ? 'success' : 'info'
-      );
-      return;
-    }
-
-    arabizeAbortRef.current?.abort();
-    const ctrl = new AbortController();
-    arabizeAbortRef.current = ctrl;
-    setAiArabizing(true);
-    setAiProgress({ done: 0, total: pendingNames.length });
-
-    const BATCH_SIZE = 40;
-    const allTranslations: Record<string, string> = {};
-
-    try {
-      for (let i = 0; i < pendingNames.length; i += BATCH_SIZE) {
-        if (ctrl.signal.aborted) break;
-        const batch = pendingNames.slice(i, i + BATCH_SIZE);
-        const res = await fetch('/api/ai/arabize', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ names: batch }),
-          signal: ctrl.signal,
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showToast(data?.error || 'توقف التعريب مؤقتاً. تم حفظ ما تم تعريبه.', 'error');
-          break;
-        }
-        Object.assign(allTranslations, data?.translations || {});
-        setAiProgress({ done: Math.min(pendingNames.length, i + batch.length), total: pendingNames.length });
-      }
-
-      const keysCount = Object.keys(allTranslations).length;
-      if (keysCount > 0) {
-        updateChannelsWithPin((prev) =>
-          prev.map((ch) => {
-            if (ch.isDeveloperChannel) return ch;
-            const tr = allTranslations[ch.name.trim()];
-            if (tr && tr !== ch.name) {
-              return { ...ch, originalName: ch.originalName || ch.name, name: tr };
-            }
-            return ch;
-          })
-        );
-      }
-      const totalDone = dictChanged + keysCount;
-      if (totalDone > 0) {
-        showToast(`تم تعريب ${totalDone} قناة بنجاح.`, 'success');
-      }
-    } catch (err) {
-      if ((err as Error)?.name === 'AbortError') {
-        showToast('تم إلغاء التعريب مع الاحتفاظ بما تم إنجازه.', 'info');
-      } else if (dictChanged > 0) {
-        showToast(`تم تعريب ${dictChanged} قناة — تعذّر إكمال الباقي حالياً.`, 'info');
-      } else {
-        showToast('تعذّر إكمال التعريب الآن.', 'error');
-      }
-    } finally {
-      setAiArabizing(false);
-      arabizeAbortRef.current = null;
-    }
-  };
-
-  // Count arabized channels in current scope that can be reverted to original name
-  const revertableCount = useMemo(() => {
-    return channels.filter(
-      (ch) =>
-        !ch.isDeveloperChannel &&
-        (selectedSatId === 'all' || ch.satelliteId === selectedSatId) &&
-        ch.originalName &&
-        ch.originalName !== ch.name
-    ).length;
-  }, [channels, selectedSatId]);
-
-  const handleRevertArabization = (targetSatId: string) => {
-    let reverted = 0;
-    updateChannelsWithPin((prev) =>
-      prev.map((ch) => {
-        if (ch.isDeveloperChannel) return ch;
-        if (targetSatId !== 'all' && ch.satelliteId !== targetSatId) return ch;
-        if (ch.originalName && ch.originalName !== ch.name) {
-          reverted++;
-          return { ...ch, name: ch.originalName, originalName: undefined };
-        }
-        return ch;
-      })
-    );
-    if (reverted > 0) {
-      showToast(`تم إرجاع ${reverted} قناة للاسم الأصلي بنجاح.`, 'success');
-    } else {
-      showToast('لا توجد قنوات معرّبة لإرجاعها للأصل.', 'info');
-    }
-  };
-
-  // Filtered channels (memoized for instant rendering)
+  // Filtered channels
   const filteredChannels = useMemo(() => {
     return channels.filter((ch) => {
       if (selectedSatId !== 'all' && ch.satelliteId !== selectedSatId) return false;
@@ -921,7 +1131,7 @@ export default function App() {
       if (typeFilter === 'hd' && ch.quality === 'SD') return false;
       if (typeFilter === 'fav' && !ch.favorite) return false;
       if (searchQuery) {
-        const hay = `${ch.name} ${ch.satelliteName} ${ch.frequency} ${ch.category}`.toLowerCase();
+        const hay = `${ch.name} ${ch.originalName || ''} ${ch.satelliteName} ${ch.frequency} ${ch.category}`.toLowerCase();
         if (!hay.includes(searchQuery)) return false;
       }
       return true;
@@ -933,41 +1143,57 @@ export default function App() {
     [filteredChannels, visibleLimit]
   );
 
-  const hdCount = useMemo(
-    () => channels.filter((c) => c.quality !== 'SD').length,
-    [channels]
-  );
+  const hdCount = useMemo(() => channels.filter((c) => c.quality !== 'SD').length, [channels]);
   const tpCount = useMemo(() => {
     const s = new Set<string>();
-    for (const c of channels) s.add(`${c.satelliteId}-${c.frequency}-${c.polar}`);
+    for (const c of channels) {
+      if (c.frequency > 0) s.add(`${c.satelliteId}-${c.frequency}-${c.polar}`);
+    }
     return s.size;
   }, [channels]);
 
-  // Visible tabs based on owner layout config
-  const navTabs = useMemo(() => {
-    const items: Array<{ id: AppTab; label: string; mobileLabel: string; icon: React.ReactNode; mobileIcon: React.ReactNode }> = [];
-    if (config.showSatellitesTab) {
-      items.push({ id: 'satellites', label: config.navLabels.satellites, mobileLabel: 'الأقمار', icon: <Globe2 className="w-4 h-4" />, mobileIcon: <Globe2 className="w-5 h-5" /> });
-    }
-    items.push({ id: 'channels', label: config.navLabels.channels, mobileLabel: 'القنوات', icon: <Tv className="w-4 h-4" />, mobileIcon: <Tv className="w-5 h-5" /> });
-    items.push({ id: 'frequencies', label: config.navLabels.frequencies || 'الترددات', mobileLabel: 'ترددات', icon: <Radio className="w-4 h-4" />, mobileIcon: <Radio className="w-5 h-5" /> });
-    items.push({ id: 'channellists', label: config.navLabels.channellists || 'ملفات القنوات', mobileLabel: 'ملفات', icon: <FolderDown className="w-4 h-4" />, mobileIcon: <FolderDown className="w-5 h-5" /> });
-    if (config.showImportTab) {
-      items.push({ id: 'import', label: config.navLabels.import, mobileLabel: 'استيراد', icon: <FileUp className="w-4 h-4" />, mobileIcon: <FileUp className="w-5 h-5" /> });
-    }
-    if (config.showFirmwareTab) {
-      items.push({ id: 'firmware', label: config.navLabels.firmware, mobileLabel: 'سوفتات', icon: <Cpu className="w-4 h-4" />, mobileIcon: <Cpu className="w-5 h-5" /> });
-    }
-    if (config.showBissTab) {
-      items.push({ id: 'biss', label: config.navLabels.biss, mobileLabel: 'شفرات', icon: <KeyRound className="w-4 h-4" />, mobileIcon: <KeyRound className="w-5 h-5" /> });
-    }
+  // 13-Section Navigation Definition (+ owner for owner)
+  const navItems: NavItemDef[] = useMemo(() => {
+    const nl = { ...DEFAULT_APP_CONFIG.navLabels, ...(config.navLabels || {}) };
+    const list: NavItemDef[] = [
+      { id: 'editor', label: nl.editor, shortLabel: 'القنوات', icon: Tv, group: 'editor' },
+      { id: 'arabize', label: nl.arabize, shortLabel: 'تعريب', icon: Languages, group: 'editor' },
+      { id: 'sorting', label: nl.sorting, shortLabel: 'الترتيب', icon: ListOrdered, group: 'editor' },
+      { id: 'duplicates', label: nl.duplicates, shortLabel: 'المكرر', icon: CopyCheck, group: 'editor' },
+      { id: 'merge', label: nl.merge, shortLabel: 'دمج', icon: GitMerge, group: 'editor' },
+      { id: 'converter', label: nl.converter, shortLabel: 'تحويل', icon: ArrowLeftRight, group: 'editor' },
+      { id: 'transfer', label: nl.transfer, shortLabel: 'نقل قمر', icon: Send, group: 'editor' },
+      { id: 'satellites', label: nl.satellites, shortLabel: 'الأقمار', icon: Globe2, group: 'encyclopedia' },
+      { id: 'devices', label: nl.devices, shortLabel: 'الأجهزة', icon: Cpu, group: 'encyclopedia' },
+      { id: 'firmware', label: nl.firmware, shortLabel: 'السوفتات', icon: FolderArchive, group: 'encyclopedia' },
+      { id: 'codes', label: nl.codes, shortLabel: 'الأكواد', icon: KeyRound, group: 'tools' },
+      { id: 'ai', label: nl.ai, shortLabel: 'AI', icon: Sparkles, group: 'tools' },
+      { id: 'history', label: nl.history, shortLabel: 'السجل', icon: History, group: 'tools' },
+    ];
     if (isOwner) {
-      items.push({ id: 'owner', label: config.navLabels.owner, mobileLabel: 'المالك', icon: <Shield className="w-4 h-4" />, mobileIcon: <Shield className="w-5 h-5" /> });
+      list.push({ id: 'owner', label: nl.owner, shortLabel: 'المالك', icon: Shield, group: 'owner' });
     }
-    return items;
-  }, [config, isOwner]);
+    const order = config.navOrder && config.navOrder.length > 0 ? config.navOrder : DEFAULT_APP_CONFIG.navOrder || [];
+    const rank = new Map<AppTab, number>();
+    order.forEach((id, idx) => rank.set(id, idx));
+    return [...list].sort((a, b) => {
+      if (a.id === 'owner') return 1;
+      if (b.id === 'owner') return -1;
+      return (rank.get(a.id) ?? 99) - (rank.get(b.id) ?? 99);
+    });
+  }, [config.navLabels, config.navOrder, isOwner]);
 
-  if (!authReady && !session) {
+  const navGroups = useMemo(
+    () => [
+      { id: 'editor', title: 'التحرير والملفات' },
+      { id: 'encyclopedia', title: 'الموسوعة والبحث' },
+      { id: 'tools', title: 'الأدوات والسجل' },
+      ...(isOwner ? [{ id: 'owner', title: 'الإدارة' }] : []),
+    ],
+    [isOwner]
+  );
+
+  if (!authReady && (!session || session.mode === 'owner')) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--sat-canvas)]">
         <Loader2 className="w-8 h-8 animate-spin sat-text-primary" />
@@ -991,9 +1217,7 @@ export default function App() {
       <div className="min-h-screen flex items-center justify-center p-6 bg-[var(--sat-canvas)]">
         <div className="max-w-md w-full sat-card rounded-3xl p-8 text-center space-y-4">
           <h1 className="text-xl font-extrabold sat-text-primary">{config.appName}</h1>
-          <p className="text-sm text-[var(--sat-text-muted)] leading-relaxed">
-            {config.maintenanceMessage}
-          </p>
+          <p className="text-sm text-[var(--sat-text-muted)] leading-relaxed">{config.maintenanceMessage}</p>
           <ContactFooter
             title={config.contactFooterText}
             whatsappLink={config.whatsappLink}
@@ -1004,7 +1228,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleLogout}
-            className="min-h-[42px] px-5 rounded-xl border border-[var(--sat-border)] text-xs font-bold"
+            className="min-h-[42px] px-5 rounded-xl border border-[var(--sat-border)] text-xs font-bold cursor-pointer"
           >
             تسجيل الخروج
           </button>
@@ -1015,638 +1239,1011 @@ export default function App() {
 
   const origExtLabel = dataset?.fileExtension ? `.${dataset.fileExtension}` : '.xml';
 
+  const mobilePrimaryIds: AppTab[] =
+    config.mobileNavOrder && config.mobileNavOrder.length === 4
+      ? config.mobileNavOrder
+      : ['satellites', 'editor', 'ai', 'devices'];
+
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--sat-canvas)] text-[var(--sat-text)]">
-      {/* Compact Sticky Top Bar — NO WhatsApp/Telegram icons here! */}
-      <header className="sticky top-0 z-30 bg-[var(--sat-surface)]/92 backdrop-blur-md border-b border-[var(--sat-border)] shadow-sm px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3 transition-colors">
-        <div className="min-w-0 shrink-0">
-          <div className="text-lg sm:text-xl font-extrabold leading-tight tracking-tight sat-text-primary whitespace-nowrap">
-            {config.appName}
-          </div>
-          <div className="text-[11px] font-bold leading-none sat-text-accent whitespace-nowrap">
-            تطوير: {config.developerName}
-          </div>
+    <div dir="rtl" className="min-h-screen flex bg-[var(--sat-canvas)] text-[var(--sat-text)]">
+      {/* Desktop Collapsible RTL Sidebar */}
+      <aside
+        className={`hidden lg:flex flex-col shrink-0 sticky top-0 h-screen border-l border-[var(--sat-border)] bg-[var(--sat-surface)] transition-all duration-200 z-30 ${
+          sidebarCollapsed ? 'w-[72px]' : 'w-64'
+        }`}
+      >
+        <div className="h-16 px-3 flex items-center justify-between border-b border-[var(--sat-border)]">
+          {!sidebarCollapsed && (
+            <div className="min-w-0 pr-1">
+              <div className="text-lg font-extrabold leading-tight tracking-tight sat-text-primary truncate">
+                {config.appName}
+              </div>
+              <div className="text-[11px] font-bold leading-none sat-text-accent truncate mt-0.5">
+                تطوير: {config.developerName}
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            aria-label={sidebarCollapsed ? 'توسيع القائمة' : 'طي القائمة'}
+            title={sidebarCollapsed ? 'توسيع القائمة' : 'طي القائمة'}
+            className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:bg-[var(--sat-primary-soft)] sat-text-primary transition cursor-pointer mx-auto"
+          >
+            {sidebarCollapsed ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+          </button>
         </div>
 
-        {/* Desktop Nav Tabs */}
-        <nav className="hidden lg:flex items-center gap-1 overflow-x-auto">
-          {navTabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setActiveTab(t.id)}
-              className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all duration-150 cursor-pointer ${
-                activeTab === t.id
-                  ? 'sat-btn-primary shadow-sm'
-                  : 'text-[var(--sat-text-muted)] hover:bg-[var(--sat-primary-soft)] hover:text-[var(--sat-primary)]'
-              }`}
-            >
-              {t.icon}
-              <span>{t.label}</span>
-            </button>
-          ))}
+        <nav className="flex-1 overflow-y-auto px-2 py-3 space-y-4">
+          {navGroups.map((grp) => {
+            const groupItems = navItems.filter((i) => i.group === grp.id);
+            if (groupItems.length === 0) return null;
+            return (
+              <div key={grp.id} className="space-y-1">
+                {!sidebarCollapsed && (
+                  <div className="px-3 pb-1 text-[11px] font-bold text-[var(--sat-text-muted)]">
+                    {grp.title}
+                  </div>
+                )}
+                {groupItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      title={item.label}
+                      className={`w-full min-h-[42px] px-3 rounded-xl text-xs font-bold flex items-center gap-2.5 transition cursor-pointer whitespace-nowrap ${
+                        sidebarCollapsed ? 'justify-center px-0' : ''
+                      } ${
+                        active
+                          ? 'sat-btn-primary shadow-sm'
+                          : 'text-[var(--sat-text-muted)] hover:bg-[var(--sat-primary-soft)] hover:text-[var(--sat-primary)]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
         </nav>
+      </aside>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <PWAInstallButton />
-          <button
-            type="button"
-            onClick={() => setShowGuide(true)}
-            title="دليل الاستخدام"
-            aria-label="دليل الاستخدام"
-            className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:bg-[var(--sat-primary-soft)] sat-text-primary transition cursor-pointer"
-          >
-            <HelpCircle className="w-4.5 h-4.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setEditingChannel(null);
-              setShowChannelModal(true);
-            }}
-            title="إضافة قناة"
-            aria-label="إضافة قناة"
-            className="min-h-[40px] min-w-[40px] rounded-xl sat-btn-primary flex items-center justify-center active:scale-95 transition"
-          >
-            <Plus className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsDark((d) => !d)}
-            title="تبديل المظهر"
-            aria-label="تبديل المظهر"
-            className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:brightness-95 transition"
-          >
-            {isDark ? <Sun className="w-4 h-4 sat-text-accent" /> : <Moon className="w-4 h-4 sat-text-primary" />}
-          </button>
-          <button
-            type="button"
-            onClick={handleLogout}
-            title="خروج"
-            aria-label="خروج"
-            className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:brightness-95 transition"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
-        </div>
-      </header>
+      {/* Main Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-20 bg-[var(--sat-surface)]/95 backdrop-blur-md border-b border-[var(--sat-border)] shadow-sm px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="lg:hidden min-w-0">
+              <div className="text-base font-extrabold leading-tight sat-text-primary truncate">
+                {config.appName}
+              </div>
+              <div className="text-[10px] font-bold leading-none sat-text-accent truncate">
+                {navItems.find((i) => i.id === activeTab)?.label}
+              </div>
+            </div>
+            <div className="hidden lg:flex items-center gap-2 min-w-0 text-xs">
+              <span className="font-extrabold text-sm text-[var(--sat-text)] truncate">
+                {navItems.find((i) => i.id === activeTab)?.label}
+              </span>
+              {dataset && (
+                <>
+                  <span className="text-[var(--sat-border)]">|</span>
+                  <span dir="ltr" className="font-mono-data text-[var(--sat-text-muted)] truncate max-w-[200px]">
+                    {dataset.fileName}
+                  </span>
+                  <span className="text-[var(--sat-text-muted)]">· {dataset.detectedFormat}</span>
+                </>
+              )}
+            </div>
+          </div>
 
-      {/* Optional Owner Announcement */}
-      {config.showAnnouncement && config.announcement.trim() && (
-        <div className="bg-[var(--sat-accent-soft)] border-b border-[var(--sat-accent)]/25 px-4 py-2.5 text-center text-xs font-bold sat-text-accent">
-          {config.announcement}
-        </div>
-      )}
-
-      {/* Main Content */}
-      <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 pb-52 lg:pb-24">
-        {/* Custom Owner Links strip (if configured) */}
-        {activeTab === 'channels' &&
-          config.customLinks.filter((l) => l.title.trim() && sanitizeExternalUrl(l.url)).length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 mb-3">
-            {config.customLinks
-              .map((lnk) => ({ ...lnk, safeUrl: sanitizeExternalUrl(lnk.url) }))
-              .filter((lnk) => lnk.title.trim() && lnk.safeUrl)
-              .map((lnk) => (
-              <a
-                key={lnk.id}
-                href={lnk.safeUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs font-bold sat-card rounded-xl px-3 py-1.5 hover:border-[var(--sat-primary)] sat-text-primary"
+          <div className="flex items-center gap-1.5 shrink-0">
+            <PWAInstallButton />
+            <button
+              type="button"
+              disabled={undoStack.length === 0}
+              onClick={handleUndo}
+              title="تراجع"
+              aria-label="تراجع"
+              className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center disabled:opacity-35 hover:bg-[var(--sat-primary-soft)] sat-text-primary transition cursor-pointer"
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={redoStack.length === 0}
+              onClick={handleRedo}
+              title="إعادة"
+              aria-label="إعادة"
+              className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center disabled:opacity-35 hover:bg-[var(--sat-primary-soft)] sat-text-primary transition cursor-pointer"
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+            {originalSnapshot && (
+              <button
+                type="button"
+                onClick={handleRestoreOriginal}
+                title="استرجاع النسخة الأصلية للملف"
+                aria-label="استرجاع النسخة الأصلية للملف"
+                className="hidden sm:inline-flex min-h-[40px] px-3 rounded-xl sat-btn-soft-accent text-xs font-bold items-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                {lnk.title}
-              </a>
-            ))}
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>الأصل</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowGuide(true)}
+              title="دليل الاستخدام"
+              aria-label="دليل الاستخدام"
+              className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:bg-[var(--sat-primary-soft)] sat-text-primary transition cursor-pointer"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsDark((d) => !d)}
+              title="تبديل المظهر"
+              aria-label="تبديل المظهر"
+              className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:brightness-95 transition cursor-pointer"
+            >
+              {isDark ? <Sun className="w-4 h-4 sat-text-accent" /> : <Moon className="w-4 h-4 sat-text-primary" />}
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="خروج"
+              aria-label="خروج"
+              className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:brightness-95 transition cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Optional Owner Announcement */}
+        {config.showAnnouncement && config.announcement.trim() && (
+          <div className="bg-[var(--sat-accent-soft)] border-b border-[var(--sat-accent)]/25 px-4 py-2 text-center text-xs font-bold sat-text-accent">
+            {config.announcement}
           </div>
         )}
 
-        {/* CHANNELS TAB */}
-        {activeTab === 'channels' && (
-          <div className="space-y-4 sat-fade-in">
-            {/* Sleek Collapsible Welcome & Quick-Start Guide */}
-            {showWelcome && (
-              <div className="sat-card rounded-2xl p-4 sm:p-5 border-[var(--sat-primary)]/20 bg-gradient-to-l from-[var(--sat-primary-soft)] via-[var(--sat-surface)] to-[var(--sat-accent-soft)]/50 space-y-3">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h2 className="text-base sm:text-lg font-extrabold sat-text-primary">
-                      أهلاً بك في {config.appName}
-                    </h2>
-                    <p className="text-xs sm:text-sm text-[var(--sat-text-muted)] mt-0.5 leading-relaxed">
-                      عدّل ملفات قنوات وأقمار الريسيفر بسهولة، عرّب الأسماء فوراً، وابحث عن السوفتات وشفرات BISS في مكان واحد.
-                    </p>
-                  </div>
+        {/* Main Content */}
+        <main className="flex-1 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-4 pb-52 lg:pb-24 space-y-5">
+          {/* EDITOR TAB (Channels + Inline Import + Bulk Ops + Original Preservation) */}
+          {activeTab === 'editor' && (
+            <div className="space-y-4 sat-fade-in">
+              {/* Custom Owner Links strip */}
+              {config.customLinks.filter((l) => l.title.trim() && sanitizeExternalUrl(l.url)).length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {config.customLinks
+                    .map((lnk) => ({ ...lnk, safeUrl: sanitizeExternalUrl(lnk.url) }))
+                    .filter((lnk) => lnk.title.trim() && lnk.safeUrl)
+                    .map((lnk) => (
+                      <a
+                        key={lnk.id}
+                        href={lnk.safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs font-bold sat-card rounded-xl px-3 py-1.5 hover:border-[var(--sat-primary)] sat-text-primary"
+                      >
+                        {lnk.title}
+                      </a>
+                    ))}
+                </div>
+              )}
+
+              {/* Primary Editor Actions + Stats */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowImportDrawer((v) => !v)}
+                    className="min-h-[42px] px-4 rounded-xl sat-btn-primary text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileUp className="w-4 h-4" />
+                    <span>{showImportDrawer ? 'إخفاء نافذة الرفع' : 'رفع / استيراد ملف'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setShowWelcome(false);
-                      try {
-                        localStorage.setItem('editsat_hide_welcome_v1', '1');
-                      } catch {
-                        // ignore
-                      }
+                      setEditingChannel(null);
+                      setShowChannelModal(true);
                     }}
-                    aria-label="إخفاء الترحيب"
-                    title="إخفاء"
-                    className="p-1.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 text-[var(--sat-text-muted)] shrink-0 cursor-pointer"
+                    className="min-h-[42px] px-4 rounded-xl sat-card text-xs font-extrabold inline-flex items-center gap-1.5 hover:border-[var(--sat-primary)] cursor-pointer"
                   >
-                    <X className="w-4 h-4" />
+                    <Plus className="w-4 h-4 sat-text-primary" />
+                    <span>إضافة قناة</span>
                   </button>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {config.showImportTab && (
+                  {originalSnapshot && (
                     <button
                       type="button"
-                      onClick={() => setActiveTab('import')}
-                      className="min-h-[38px] px-3.5 rounded-xl sat-btn-primary text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      onClick={handleRestoreOriginal}
+                      className="sm:hidden min-h-[42px] px-3 rounded-xl sat-btn-soft-accent text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
                     >
-                      <FileUp className="w-4 h-4" />
-                      <span>1. استيراد ملف قنوات</span>
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>الأصل</span>
                     </button>
                   )}
-                  {config.showSatellitesTab && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('satellites')}
-                      className="min-h-[38px] px-3.5 rounded-xl sat-btn-soft-accent text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Globe2 className="w-4 h-4" />
-                      <span>2. تعديل الأقمار</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setShowGuide(true)}
-                    className="min-h-[38px] px-3.5 rounded-xl sat-card text-xs font-extrabold sat-text-primary inline-flex items-center gap-1.5 hover:bg-[var(--sat-primary-soft)] cursor-pointer"
-                  >
-                    <HelpCircle className="w-4 h-4" />
-                    <span>شرح كامل للبرنامج</span>
-                  </button>
                 </div>
+                {dataset && (
+                  <div className="text-xs text-[var(--sat-text-muted)] font-semibold lg:hidden">
+                    <span dir="ltr" className="font-mono-data">{dataset.fileName}</span> · {dataset.detectedFormat}
+                  </div>
+                )}
               </div>
-            )}
 
-            {/* Clean Stats Summary */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="sat-card rounded-2xl p-3.5 text-center transition-colors">
-                <p className="text-xs text-[var(--sat-text-muted)] font-semibold">القنوات</p>
-                <p className="text-2xl font-extrabold tabular-nums mt-0.5 text-[var(--sat-text)]">{channels.length}</p>
-              </div>
-              <div className="sat-card rounded-2xl p-3.5 text-center transition-colors">
-                <p className="text-xs text-[var(--sat-text-muted)] font-semibold">الأقمار</p>
-                <p className="text-2xl font-extrabold tabular-nums sat-text-accent mt-0.5">{satellites.length}</p>
-              </div>
-              <div className="sat-card rounded-2xl p-3.5 text-center transition-colors">
-                <p className="text-xs text-[var(--sat-text-muted)] font-semibold">الترددات</p>
-                <p className="text-2xl font-extrabold tabular-nums mt-0.5 text-[var(--sat-text)]">{tpCount}</p>
-              </div>
-              <div className="sat-card rounded-2xl p-3.5 text-center transition-colors">
-                <p className="text-xs text-[var(--sat-text-muted)] font-semibold">HD / UHD</p>
-                <p className="text-2xl font-extrabold tabular-nums sat-text-primary mt-0.5">{hdCount}</p>
-              </div>
-            </div>
-
-            {/* Active Satellite Breadcrumb when entered from Satellites tab */}
-            {selectedSatId !== 'all' && (
-              <div className="sat-card rounded-2xl px-4 py-2.5 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedSatId('all')}
-                  className="text-xs font-bold sat-text-primary inline-flex items-center gap-1"
-                >
-                  <ChevronLeft className="w-4 h-4 rotate-180" />
-                  <span>العودة لكل الأقمار</span>
-                </button>
-                <span className="text-sm font-extrabold">
-                  {satellites.find((s) => s.id === selectedSatId)?.name}
-                </span>
-              </div>
-            )}
-
-            {/* Search & Filters Toolbar */}
-            <div className="sat-card rounded-2xl p-3.5 sm:p-4 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
-                <div className="relative md:col-span-5">
-                  <Search className="w-4 h-4 text-[var(--sat-text-muted)] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={searchInput}
-                    onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="ابحث باسم القناة أو التردد..."
-                    className="w-full min-h-[42px] pr-9 pl-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]/25 focus:border-[var(--sat-primary)] transition"
+              {/* Inline ImportView Drawer */}
+              {showImportDrawer && (
+                <div className="sat-card rounded-2xl p-3 sm:p-4 border-[var(--sat-primary)]/30">
+                  <ImportView
+                    profile={profile}
+                    encoding={encoding}
+                    currentDataset={dataset}
+                    importing={importing}
+                    onChangeProfile={setProfile}
+                    onChangeEncoding={setEncoding}
+                    onFileSelected={handleFileSelected}
+                    onReparseCurrent={handleReparseCurrent}
+                    onInspectEncodings={handleInspectEncodings}
                   />
                 </div>
-                <select
-                  value={selectedSatId}
-                  onChange={(e) => {
-                    setSelectedSatId(e.target.value);
-                    setVisibleLimit(PAGE_STEP);
-                  }}
-                  aria-label="تصفية حسب القمر"
-                  className="md:col-span-3 min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]/25 focus:border-[var(--sat-primary)] transition"
-                >
-                  <option value="all">كل الأقمار ({satellites.length})</option>
-                  {satellites.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={categoryFilter}
-                  onChange={(e) => {
-                    setCategoryFilter(e.target.value);
-                    setVisibleLimit(PAGE_STEP);
-                  }}
-                  aria-label="تصفية حسب التصنيف"
-                  className="md:col-span-2 min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]/25 focus:border-[var(--sat-primary)] transition"
-                >
-                  <option value="all">كل الفئات</option>
-                  {CHANNEL_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-                <div className="md:col-span-2 flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('cards')}
-                    aria-label="عرض بطاقات"
-                    className={`flex-1 min-h-[42px] rounded-xl flex items-center justify-center ${
-                      viewMode === 'cards' ? 'sat-btn-primary' : 'sat-surface-muted'
-                    }`}
-                  >
-                    <LayoutGrid className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('table')}
-                    aria-label="عرض جدول"
-                    className={`flex-1 min-h-[42px] rounded-xl flex items-center justify-center ${
-                      viewMode === 'table' ? 'sat-btn-primary' : 'sat-surface-muted'
-                    }`}
-                  >
-                    <List className="w-4 h-4" />
-                  </button>
+              )}
+
+              {/* Stats Summary */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="sat-card rounded-2xl p-3.5 text-center">
+                  <p className="text-xs text-[var(--sat-text-muted)] font-semibold">القنوات</p>
+                  <p className="text-2xl font-extrabold tabular-nums mt-0.5 text-[var(--sat-text)]">{channels.length}</p>
+                </div>
+                <div className="sat-card rounded-2xl p-3.5 text-center">
+                  <p className="text-xs text-[var(--sat-text-muted)] font-semibold">الأقمار</p>
+                  <p className="text-2xl font-extrabold tabular-nums sat-text-accent mt-0.5">{satellites.length}</p>
+                </div>
+                <div className="sat-card rounded-2xl p-3.5 text-center">
+                  <p className="text-xs text-[var(--sat-text-muted)] font-semibold">الترددات</p>
+                  <p className="text-2xl font-extrabold tabular-nums mt-0.5 text-[var(--sat-text)]">{tpCount}</p>
+                </div>
+                <div className="sat-card rounded-2xl p-3.5 text-center">
+                  <p className="text-xs text-[var(--sat-text-muted)] font-semibold">HD / UHD</p>
+                  <p className="text-2xl font-extrabold tabular-nums sat-text-primary mt-0.5">{hdCount}</p>
                 </div>
               </div>
 
-              {/* Type filters + Arabization Tools */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--sat-border)]">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(
-                    [
-                      ['all', 'الكل'],
-                      ['tv', 'تلفزيون'],
-                      ['radio', 'راديو'],
-                      ['hd', 'HD/UHD'],
-                      ['fav', 'المفضلة'],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setTypeFilter(val)}
-                      className={`min-h-[34px] px-3 rounded-lg text-xs font-bold transition ${
-                        typeFilter === val
-                          ? 'sat-btn-primary'
-                          : 'sat-surface-muted hover:brightness-95'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
+              {/* Active Satellite Breadcrumb */}
+              {selectedSatId !== 'all' && (
+                <div className="sat-card rounded-2xl px-4 py-2.5 flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => handleSmartSort(selectedSatId)}
-                    title="ترتيب قياسي: دينية ← أخبار ← أطفال ← عامة ← دراما ← أفلام (عربية ثم أجنبية) ← رياضة ← وثائقيات ← طبخ ← أغاني"
-                    className="min-h-[36px] px-3 rounded-lg sat-btn-soft-primary border border-[var(--sat-primary)]/20 text-xs font-bold inline-flex items-center gap-1.5 hover:brightness-95 transition cursor-pointer"
+                    onClick={() => setSelectedSatId('all')}
+                    className="text-xs font-bold sat-text-primary inline-flex items-center gap-1 cursor-pointer"
                   >
-                    <ListOrdered className="w-3.5 h-3.5" />
-                    <span>ترتيب ذكي</span>
+                    <ChevronRight className="w-4 h-4" />
+                    <span>العودة لكل الأقمار</span>
                   </button>
+                  <span className="text-sm font-extrabold">
+                    {satellites.find((s) => s.id === selectedSatId)?.name}
+                  </span>
+                </div>
+              )}
 
-                  {config.enableArabize && (
-                    <>
-                      {aiArabizing ? (
+              {/* Search & Filters Toolbar */}
+              <div className="sat-card rounded-2xl p-3.5 sm:p-4 space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                  <div className="relative md:col-span-5">
+                    <Search className="w-4 h-4 text-[var(--sat-text-muted)] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchInput}
+                      onChange={(e) => setSearchInput(e.target.value)}
+                      placeholder="ابحث باسم القناة أو التردد..."
+                      className="w-full min-h-[42px] pr-9 pl-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]/25 focus:border-[var(--sat-primary)]"
+                    />
+                  </div>
+                  <select
+                    value={selectedSatId}
+                    onChange={(e) => {
+                      setSelectedSatId(e.target.value);
+                      setVisibleLimit(PAGE_STEP);
+                    }}
+                    aria-label="تصفية حسب القمر"
+                    className="md:col-span-3 min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+                  >
+                    <option value="all">كل الأقمار ({satellites.length})</option>
+                    {satellites.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) => {
+                      setCategoryFilter(e.target.value);
+                      setVisibleLimit(PAGE_STEP);
+                    }}
+                    aria-label="تصفية حسب التصنيف"
+                    className="md:col-span-2 min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+                  >
+                    <option value="all">كل الفئات</option>
+                    {CHANNEL_CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="md:col-span-2 flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('cards')}
+                      aria-label="عرض بطاقات"
+                      className={`flex-1 min-h-[42px] rounded-xl flex items-center justify-center cursor-pointer ${
+                        viewMode === 'cards' ? 'sat-btn-primary' : 'sat-surface-muted'
+                      }`}
+                    >
+                      <LayoutGrid className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('table')}
+                      aria-label="عرض جدول"
+                      className={`flex-1 min-h-[42px] rounded-xl flex items-center justify-center cursor-pointer ${
+                        viewMode === 'table' ? 'sat-btn-primary' : 'sat-surface-muted'
+                      }`}
+                    >
+                      <List className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Type filters + Quick Actions */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--sat-border)]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        ['all', 'الكل'],
+                        ['tv', 'تلفزيون'],
+                        ['radio', 'راديو'],
+                        ['hd', 'HD/UHD'],
+                        ['fav', 'المفضلة'],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setTypeFilter(val)}
+                        className={`min-h-[36px] px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          typeFilter === val ? 'sat-btn-primary' : 'sat-surface-muted hover:brightness-95'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSmartSort(selectedSatId)}
+                      className="min-h-[36px] px-3 rounded-lg sat-btn-soft-primary border border-[var(--sat-primary)]/20 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ListOrdered className="w-3.5 h-3.5" />
+                      <span>ترتيب قياسي</span>
+                    </button>
+                    {channels.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const saved = saveMasterReference(
+                            selectedSatId === 'all' ? channels : channels.filter((c) => c.satelliteId === selectedSatId),
+                            dataset?.fileName || 'ملف مرجعي'
+                          );
+                          setMasterRef(saved);
+                          showToast(`تم تثبيت ${saved.count} قناة كملف مرجعي للترتيب.`, 'success');
+                        }}
+                        className="min-h-[36px] px-3 rounded-lg sat-surface-muted border border-[var(--sat-border)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Pin className="w-3.5 h-3.5 text-[var(--sat-primary)]" />
+                        <span>تثبيت كمرجع</span>
+                      </button>
+                    )}
+                    {masterRef && channels.length > 0 && (
+                      <div className="inline-flex items-center rounded-lg border border-emerald-500/35 bg-emerald-500/10 overflow-hidden">
                         <button
                           type="button"
                           onClick={() => {
-                            arabizeAbortRef.current?.abort();
-                            setAiArabizing(false);
+                            const next = applyMasterReferenceOrder(channels, masterRef, selectedSatId);
+                            commitWorkspace(satellites, next, `ترتيب حسب المرجع (${masterRef.fileName})`, 'sort');
+                            showToast(`تم ترتيب القنوات حسب المرجع: ${masterRef.fileName}`, 'success');
                           }}
+                          className="min-h-[36px] px-3 text-xs font-bold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ListOrdered className="w-3.5 h-3.5" />
+                          <span>ترتيب حسب المرجع ({masterRef.count})</span>
+                        </button>
+                        <button
+                          type="button"
+                          title="إلغاء الملف المرجعي"
+                          onClick={() => {
+                            clearMasterReference();
+                            setMasterRef(null);
+                            showToast('تم إلغاء الملف المرجعي.', 'info');
+                          }}
+                          className="min-h-[36px] px-2 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/15 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    {config.enableArabize && (
+                      <button
+                        type="button"
+                        onClick={() => setShowArabizeModal(true)}
+                        className="min-h-[36px] px-3.5 rounded-lg sat-btn-primary text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Languages className="w-3.5 h-3.5" />
+                        <span>تعريب ذكي</span>
+                      </button>
+                    )}
+                    {revertableCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleRevertArabization}
+                        className="min-h-[36px] px-3 rounded-lg sat-btn-soft-accent text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>الرجوع للأصل ({revertableCount})</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Multi-Select Bulk Action Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--sat-border)]">
+                  <div className="text-xs font-bold text-[var(--sat-text-muted)] tabular-nums">
+                    محدد: <span className="text-[var(--sat-primary)]">{selectedIds.size}</span> من {filteredChannels.length}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedIds.size === visibleChannels.length && visibleChannels.length > 0) {
+                          setSelectedIds(new Set());
+                        } else {
+                          setSelectedIds(new Set(visibleChannels.map((c) => c.id)));
+                        }
+                      }}
+                      className="min-h-[36px] px-2.5 rounded-lg sat-surface-muted text-xs font-bold cursor-pointer"
+                    >
+                      {selectedIds.size === visibleChannels.length && visibleChannels.length > 0 ? 'إلغاء الكل' : 'تحديد الكل'}
+                    </button>
+                    {selectedIds.size > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleBulkMove('up')}
+                          className="min-h-[36px] px-2.5 rounded-lg sat-surface-muted text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                          <span>أعلى</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleBulkMove('down')}
+                          className="min-h-[36px] px-2.5 rounded-lg sat-surface-muted text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                          <span>أسفل</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleBulkToggleFav}
+                          className="min-h-[36px] px-2.5 rounded-lg sat-surface-muted text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Star className="w-3.5 h-3.5" />
+                          <span>مفضلة</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleBulkToggleLock}
+                          className="min-h-[36px] px-2.5 rounded-lg sat-surface-muted text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>قفل</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleBulkRenumber}
+                          className="min-h-[36px] px-2.5 rounded-lg sat-surface-muted text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Hash className="w-3.5 h-3.5" />
+                          <span>ترقيم</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const subset = channels.filter((c) => selectedIds.has(c.id));
+                            exportAsCsv(subset, 'EditSat_selected.csv');
+                            showToast(`تم تصدير ${subset.length} قناة بصيغة CSV.`, 'success');
+                          }}
+                          className="min-h-[36px] px-2.5 rounded-lg sat-surface-muted text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>CSV</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleBulkDelete}
                           className="min-h-[36px] px-3 rounded-lg sat-btn-danger text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <StopCircle className="w-3.5 h-3.5" />
-                          <span>إلغاء ({aiProgress.done}/{aiProgress.total})</span>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>حذف</span>
                         </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => runUnifiedArabize(selectedSatId)}
-                          className="min-h-[36px] px-3 rounded-lg sat-btn-primary text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Languages className="w-3.5 h-3.5" />
-                          <span>تعريب ذكي</span>
-                        </button>
-                      )}
-                      {revertableCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRevertArabization(selectedSatId)}
-                          className="min-h-[36px] px-3 rounded-lg sat-btn-soft-accent text-xs font-bold inline-flex items-center gap-1 hover:brightness-95 cursor-pointer"
-                          title="إرجاع جميع القنوات المعرّبة إلى أسمائها الأصلية"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>الرجوع للأصل ({revertableCount})</span>
-                        </button>
-                      )}
-                    </>
-                  )}
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              {/* AI Arabize progress bar */}
-              {aiArabizing && aiProgress.total > 0 && (
-                <div className="space-y-1">
-                  <div className="h-2 rounded-full sat-surface-muted overflow-hidden">
-                    <div
-                      className="h-full transition-all duration-300"
-                      style={{
-                        width: `${Math.round((aiProgress.done / aiProgress.total) * 100)}%`,
-                        backgroundColor: 'var(--sat-primary)',
-                      }}
-                    />
-                  </div>
-                  <p className="text-[11px] text-[var(--sat-text-muted)] text-center tabular-nums">
-                    جارٍ تعريب القنوات: {aiProgress.done} / {aiProgress.total}
+              {/* Channels List */}
+              {filteredChannels.length === 0 ? (
+                <div className="sat-card rounded-2xl p-10 text-center space-y-3">
+                  <p className="text-sm font-bold text-[var(--sat-text-muted)]">
+                    لا توجد قنوات مطابقة للبحث.
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowImportDrawer(true)}
+                    className="min-h-[42px] px-5 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileUp className="w-4 h-4" />
+                    <span>رفع ملف قنوات</span>
+                  </button>
+                </div>
+              ) : viewMode === 'cards' ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                  {visibleChannels.map((ch, idx) => (
+                    <ChannelCard
+                      key={ch.id}
+                      channel={ch}
+                      index={idx}
+                      selected={selectedIds.has(ch.id)}
+                      compact={config.cardsDensity === 'compact'}
+                      onToggleSelect={handleToggleSelect}
+                      onEdit={(c) => {
+                        setEditingChannel(c);
+                        setShowChannelModal(true);
+                      }}
+                      onDelete={handleDeleteChannel}
+                      onMove={handleMoveChannel}
+                      onToggleFav={handleToggleFav}
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="sat-card rounded-2xl overflow-x-auto">
+                  <table className="w-full text-right">
+                    <thead>
+                      <tr className="border-b border-[var(--sat-border)] text-xs text-[var(--sat-text-muted)]">
+                        <th className="px-2 py-2.5 w-8"></th>
+                        <th className="px-2 py-2.5 w-10">#</th>
+                        <th className="px-2 py-2.5">القناة</th>
+                        <th className="px-2 py-2.5 hidden sm:table-cell">القمر</th>
+                        <th className="px-2 py-2.5">التردد</th>
+                        <th className="px-2 py-2.5 hidden md:table-cell">الجودة</th>
+                        <th className="px-2 py-2.5 hidden lg:table-cell">الفئة</th>
+                        <th className="px-2 py-2.5 text-left">إجراءات</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleChannels.map((ch, idx) => (
+                        <ChannelTableRow
+                          key={ch.id}
+                          channel={ch}
+                          index={idx}
+                          selected={selectedIds.has(ch.id)}
+                          compact={true}
+                          onToggleSelect={handleToggleSelect}
+                          onEdit={(c) => {
+                            setEditingChannel(c);
+                            setShowChannelModal(true);
+                          }}
+                          onDelete={handleDeleteChannel}
+                          onMove={handleMoveChannel}
+                          onToggleFav={handleToggleFav}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
 
-              {/* Bulk Delete Bar */}
-              {selectedIds.size > 0 && (
-                <div className="flex items-center justify-between rounded-xl bg-[var(--sat-danger-soft)] border border-[var(--sat-danger)]/20 px-3.5 py-2.5 text-xs font-bold">
-                  <span className="tabular-nums sat-text-danger">محدد: {selectedIds.size} قناة</span>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedIds(new Set())}
-                      className="px-2.5 py-1 rounded-lg sat-card"
-                    >
-                      إلغاء التحديد
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleBulkDelete}
-                      className="px-3 py-1 rounded-lg sat-btn-danger inline-flex items-center gap-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>حذف المحدد</span>
-                    </button>
-                  </div>
+              {/* Pagination Controls */}
+              {filteredChannels.length > visibleLimit && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((l) => l + PAGE_STEP)}
+                    className="min-h-[42px] px-5 rounded-xl sat-card text-xs font-bold hover:border-[var(--sat-primary)] cursor-pointer"
+                  >
+                    عرض المزيد (+{Math.min(PAGE_STEP, filteredChannels.length - visibleLimit)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit(filteredChannels.length)}
+                    className="min-h-[42px] px-5 rounded-xl sat-surface-muted text-xs font-bold hover:brightness-95 cursor-pointer"
+                  >
+                    عرض الكل ({filteredChannels.length})
+                  </button>
                 </div>
               )}
             </div>
+          )}
 
-            {/* Channels List */}
-            {filteredChannels.length === 0 ? (
-              <div className="sat-card rounded-2xl p-10 text-center space-y-3">
-                <p className="text-sm font-bold text-[var(--sat-text-muted)]">
-                  لا توجد قنوات مطابقة للبحث.
-                </p>
-                {config.showImportTab && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('import')}
-                    className="min-h-[42px] px-5 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center gap-2"
-                  >
-                    <FileUp className="w-4 h-4" />
-                    <span>استيراد ملف قنوات</span>
-                  </button>
-                )}
-              </div>
-            ) : viewMode === 'cards' ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {visibleChannels.map((ch, idx) => (
-                  <ChannelCard
-                    key={ch.id}
-                    channel={ch}
-                    index={idx}
-                    selected={selectedIds.has(ch.id)}
-                    compact={config.cardsDensity === 'compact'}
-                    onToggleSelect={handleToggleSelect}
-                    onEdit={(c) => {
-                      setEditingChannel(c);
-                      setShowChannelModal(true);
-                    }}
-                    onDelete={handleDeleteChannel}
-                    onMove={handleMoveChannel}
-                    onToggleFav={handleToggleFav}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="sat-card rounded-2xl overflow-x-auto">
-                <table className="w-full text-right">
-                  <thead>
-                    <tr className="border-b border-[var(--sat-border)] text-xs text-[var(--sat-text-muted)]">
-                      <th className="px-2 py-2.5 w-8"></th>
-                      <th className="px-2 py-2.5 w-10">#</th>
-                      <th className="px-2 py-2.5">القناة</th>
-                      <th className="px-2 py-2.5 hidden sm:table-cell">القمر</th>
-                      <th className="px-2 py-2.5">التردد</th>
-                      <th className="px-2 py-2.5 hidden md:table-cell">الجودة</th>
-                      <th className="px-2 py-2.5 hidden lg:table-cell">الفئة</th>
-                      <th className="px-2 py-2.5 text-left">إجراءات</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleChannels.map((ch, idx) => (
-                      <ChannelTableRow
-                        key={ch.id}
-                        channel={ch}
-                        index={idx}
-                        selected={selectedIds.has(ch.id)}
-                        compact={true}
-                        onToggleSelect={handleToggleSelect}
-                        onEdit={(c) => {
-                          setEditingChannel(c);
-                          setShowChannelModal(true);
-                        }}
-                        onDelete={handleDeleteChannel}
-                        onMove={handleMoveChannel}
-                        onToggleFav={handleToggleFav}
-                      />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+          {/* ARABIZE TAB */}
+          {activeTab === 'arabize' && (
+            <ArabizeView
+              channels={channels}
+              satellites={satellites}
+              selectedSatId={selectedSatId}
+              onApplyNames={handleApplyArabizeNames}
+              onRevertAll={handleRevertArabization}
+              notify={showToast}
+            />
+          )}
 
-            {/* Pagination Controls */}
-            {filteredChannels.length > visibleLimit && (
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+          {/* UNIFIED SORTING TAB */}
+          {activeTab === 'sorting' && (
+            <UnifiedSortView
+              channels={channels}
+              satellites={satellites}
+              isOwner={isOwner}
+              ownerUid={session.ownerUid}
+              onApplySorted={(nextChannels, label) => {
+                commitWorkspace(satellites, nextChannels, label, 'sort');
+              }}
+              notify={showToast}
+            />
+          )}
+
+          {/* DUPLICATES TAB */}
+          {activeTab === 'duplicates' && (
+            <DuplicatesView
+              channels={channels}
+              onDeleteSelected={(idsToDelete, label) => {
+                commitWorkspace(
+                  satellites,
+                  channels.filter((c) => !idsToDelete.has(c.id)),
+                  label,
+                  'delete'
+                );
+                setSelectedIds(new Set());
+              }}
+              notify={showToast}
+            />
+          )}
+
+          {/* MERGE TAB */}
+          {activeTab === 'merge' && (
+            <MergeFilesView
+              activeDataset={dataset}
+              activeSatellites={satellites}
+              activeChannels={channels}
+              developerName={config.developerName}
+              onApplyMerged={(nextSats, nextChs, fileName, label) => {
+                commitWorkspace(nextSats, nextChs, label, 'merge', fileName);
+                setSelectedSatId('all');
+                setActiveTab('editor');
+              }}
+              notify={showToast}
+            />
+          )}
+
+          {/* CONVERTER TAB */}
+          {activeTab === 'converter' && (
+            <ConverterView
+              activeDataset={dataset}
+              activeSatellites={satellites}
+              activeChannels={channels}
+              developerName={config.developerName}
+              notify={showToast}
+            />
+          )}
+
+          {/* TRANSFER SATELLITE TAB */}
+          {activeTab === 'transfer' && (
+            <TransferSatelliteView
+              activeSatellites={satellites}
+              activeChannels={channels}
+              developerName={config.developerName}
+              onApplyTransfer={(nextSats, nextChs, label) => {
+                commitWorkspace(nextSats, nextChs, label, 'transfer');
+                setActiveTab('editor');
+              }}
+              notify={showToast}
+            />
+          )}
+
+          {/* SATELLITES & FREQUENCIES ENCYCLOPEDIA TAB */}
+          {activeTab === 'satellites' && (
+            <SatellitesEncyclopediaView
+              fileSatellites={satellites}
+              fileChannels={channels}
+              enableArabize={config.enableArabize}
+              onAddFileSatellite={handleAddSatellite}
+              onUpdateFileSatellite={handleUpdateSatellite}
+              onDeleteFileSatellite={handleDeleteSatellite}
+              onOpenSatelliteChannels={(id) => {
+                setSelectedSatId(id);
+                setActiveTab('editor');
+                setVisibleLimit(PAGE_STEP);
+              }}
+              onArabizeSatellite={() => setShowArabizeModal(true)}
+              onAddFrequencyChannel={handleAddFrequencyChannel}
+              onFileSelected={handleFileSelected}
+              importing={importing}
+              isOwner={isOwner}
+              ownerUid={session.ownerUid}
+              focusWorkspaceKey={satWorkspaceFocusKey}
+              notify={showToast}
+            />
+          )}
+
+          {/* DEVICES ENCYCLOPEDIA TAB */}
+          {activeTab === 'devices' && (
+            <DevicesDbView isOwner={isOwner} ownerUid={session.ownerUid} notify={showToast} />
+          )}
+
+          {/* FIRMWARE & CHANNEL LISTS TAB */}
+          {activeTab === 'firmware' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-2 max-w-md">
                 <button
                   type="button"
-                  onClick={() => setVisibleLimit((l) => l + PAGE_STEP)}
-                  className="min-h-[42px] px-5 rounded-xl sat-card text-xs font-bold hover:border-[var(--sat-primary)]"
+                  onClick={() => setFirmwareSubTab('firmware')}
+                  className={`min-h-[44px] px-4 rounded-xl border text-sm font-bold cursor-pointer whitespace-nowrap ${
+                    firmwareSubTab === 'firmware'
+                      ? 'border-[var(--sat-primary)] bg-[var(--sat-primary-soft)] text-[var(--sat-primary)]'
+                      : 'border-[var(--sat-line)] bg-[var(--sat-surface)] text-[var(--sat-ink-muted)]'
+                  }`}
                 >
-                  عرض المزيد (+{Math.min(PAGE_STEP, filteredChannels.length - visibleLimit)})
+                  السوفتات والتحديثات
                 </button>
                 <button
                   type="button"
-                  onClick={() => setVisibleLimit(filteredChannels.length)}
-                  className="min-h-[42px] px-5 rounded-xl sat-surface-muted text-xs font-bold hover:brightness-95"
+                  onClick={() => setFirmwareSubTab('channellists')}
+                  className={`min-h-[44px] px-4 rounded-xl border text-sm font-bold cursor-pointer whitespace-nowrap ${
+                    firmwareSubTab === 'channellists'
+                      ? 'border-[var(--sat-primary)] bg-[var(--sat-primary-soft)] text-[var(--sat-primary)]'
+                      : 'border-[var(--sat-line)] bg-[var(--sat-surface)] text-[var(--sat-ink-muted)]'
+                  }`}
                 >
-                  عرض الكل ({filteredChannels.length})
+                  أحدث ملفات القنوات
                 </button>
               </div>
-            )}
-          </div>
-        )}
+              {firmwareSubTab === 'firmware' ? (
+                <FirmwareView
+                  pinnedItems={allPinnedFirmware}
+                  isOwner={isOwner}
+                  onPinItem={handlePinFirmware}
+                  onUnpinItem={handleUnpinFirmware}
+                  onToast={showToast}
+                />
+              ) : (
+                <ChannelListsView
+                  onGoToImport={() => {
+                    setActiveTab('editor');
+                    setShowImportDrawer(true);
+                  }}
+                  onToast={showToast}
+                />
+              )}
+            </div>
+          )}
 
-        {/* SATELLITES TAB */}
-        {activeTab === 'satellites' && (
-          <SatellitesView
-            satellites={satellites}
-            channels={channels}
-            enableArabize={config.enableArabize}
-            onEnterSatellite={(id) => {
-              setSelectedSatId(id);
-              setActiveTab('channels');
-              setVisibleLimit(PAGE_STEP);
-            }}
-            onAddSatellite={handleAddSatellite}
-            onUpdateSatellite={handleUpdateSatellite}
-            onDeleteSatellite={handleDeleteSatellite}
-            onArabizeSatellite={(satId) => {
-              runUnifiedArabize(satId);
-            }}
+          {/* CODES & ENCRYPTION TAB */}
+          {activeTab === 'codes' && (
+            <CodesEncryptionView
+              session={session}
+              isOwner={isOwner}
+              pinnedBiss={allPinnedBiss}
+              onPinBiss={handlePinBiss}
+              onUnpinBiss={handleUnpinBiss}
+              notify={showToast}
+            />
+          )}
+
+          {/* EDIT SAT AI SUITE TAB */}
+          {activeTab === 'ai' && (
+            <AiSuiteView
+              activeDataset={dataset}
+              activeSatellites={satellites}
+              activeChannels={channels}
+              notify={showToast}
+            />
+          )}
+
+          {/* HISTORY TAB */}
+          {activeTab === 'history' && (
+            <HistoryView
+              logs={historyLogs}
+              canUndo={undoStack.length > 0}
+              canRedo={redoStack.length > 0}
+              hasOriginalSnapshot={Boolean(originalSnapshot)}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onRestoreOriginal={handleRestoreOriginal}
+              onClearLogs={() => {
+                setHistoryLogs([]);
+                showToast('تم مسح سجل التعديلات.', 'info');
+              }}
+            />
+          )}
+
+          {/* OWNER PANEL TAB */}
+          {activeTab === 'owner' && isOwner && session.ownerUid && (
+            <OwnerPanel
+              config={config}
+              ownerUid={session.ownerUid}
+              onSaveConfig={handleSaveConfig}
+              onToast={showToast}
+            />
+          )}
+
+          {/* Contact Footer */}
+          <ContactFooter
+            title={config.contactFooterText || 'للاستفسار والتواصل معنا'}
+            whatsappLink={config.whatsappLink}
+            telegramLink={config.telegramLink}
+            developerName={config.developerName}
           />
-        )}
+        </main>
+      </div>
 
-        {/* IMPORT TAB */}
-        {activeTab === 'import' && (
-          <ImportView
-            profile={profile}
-            encoding={encoding}
-            currentDataset={dataset}
-            importing={importing}
-            onChangeProfile={setProfile}
-            onChangeEncoding={setEncoding}
-            onFileSelected={handleFileSelected}
-            onReparseCurrent={handleReparseCurrent}
-            onInspectEncodings={handleInspectEncodings}
-          />
-        )}
-
-        {/* FREQUENCIES TAB */}
-        {activeTab === 'frequencies' && (
-          <FrequenciesView
-            onAddChannel={handleAddFrequencyChannel}
-            onToast={showToast}
-          />
-        )}
-
-        {/* LATEST CHANNEL LISTS TAB */}
-        {activeTab === 'channellists' && (
-          <ChannelListsView
-            onGoToImport={() => setActiveTab('import')}
-            onToast={showToast}
-          />
-        )}
-
-        {/* FIRMWARE TAB */}
-        {activeTab === 'firmware' && (
-          <FirmwareView
-            pinnedItems={allPinnedFirmware}
-            isOwner={isOwner}
-            onPinItem={handlePinFirmware}
-            onUnpinItem={handleUnpinFirmware}
-            onToast={showToast}
-          />
-        )}
-
-        {/* BISS TAB */}
-        {activeTab === 'biss' && (
-          <BissView
-            pinnedItems={allPinnedBiss}
-            isOwner={isOwner}
-            onPinItem={handlePinBiss}
-            onUnpinItem={handleUnpinBiss}
-            onToast={showToast}
-          />
-        )}
-
-        {/* OWNER PANEL TAB */}
-        {activeTab === 'owner' && isOwner && session.ownerUid && (
-          <OwnerPanel
-            config={config}
-            ownerUid={session.ownerUid}
-            onSaveConfig={handleSaveConfig}
-            onToast={showToast}
-          />
-        )}
-
-        {/* Contact Footer at bottom of EVERY page */}
-        <ContactFooter
-          title={config.contactFooterText || 'للاستفسار والتواصل معنا'}
-          whatsappLink={config.whatsappLink}
-          telegramLink={config.telegramLink}
-          developerName={config.developerName}
-        />
-      </main>
-
-      {/* Sticky Export Bar on Channels tab */}
-      {activeTab === 'channels' && (
-        <div className="fixed bottom-[72px] lg:bottom-0 left-0 right-0 z-20 bg-[var(--sat-surface)]/95 backdrop-blur-md border-t border-[var(--sat-border)] px-3 py-2.5 flex items-center justify-center gap-2.5 shadow-[0_-4px_16px_rgba(15,23,42,0.06)]">
+      {/* Sticky Export Bar on Editor Tab */}
+      {activeTab === 'editor' && (
+        <div
+          className={`fixed bottom-[76px] lg:bottom-0 left-0 right-0 z-20 bg-[var(--sat-surface)]/95 backdrop-blur-md border-t border-[var(--sat-border)] px-3 py-2.5 flex items-center justify-center gap-2.5 shadow-[0_-4px_16px_rgba(15,23,42,0.06)] transition-all duration-200 ${
+            sidebarCollapsed ? 'lg:right-[72px]' : 'lg:right-64'
+          }`}
+        >
           <button
             type="button"
             onClick={() => {
               exportInOriginalFormat(dataset, satellites, channels);
               showToast('تم حفظ وتنزيل الملف بنفس الصيغة.', 'success');
             }}
-            className="flex-1 max-w-xs min-h-[46px] px-4 rounded-xl sat-btn-primary text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition cursor-pointer"
+            className="flex-1 max-w-xs min-h-[46px] px-4 rounded-xl sat-btn-primary text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
           >
-            <Download className="w-4.5 h-4.5 shrink-0" />
+            <Download className="w-4 h-4 shrink-0" />
             <span className="truncate">حفظ وتنزيل ({origExtLabel})</span>
           </button>
           {config.enableExportAll && (
             <button
               type="button"
               onClick={() => setShowExportAllModal(true)}
-              className="flex-1 max-w-xs min-h-[46px] px-4 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface)] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 hover:bg-[var(--sat-surface-muted)] transition cursor-pointer"
+              className="flex-1 max-w-xs min-h-[46px] px-4 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface)] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 hover:bg-[var(--sat-surface-muted)] cursor-pointer"
             >
-              <FolderArchive className="w-4.5 h-4.5 sat-text-accent shrink-0" />
+              <FolderArchive className="w-4 h-4 sat-text-accent shrink-0" />
               <span className="truncate">حفظ بكل الصيغ</span>
             </button>
           )}
         </div>
       )}
 
-      {/* Mobile Bottom Navigation Bar — larger, easier-to-tap icons & clearer Arabic labels */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--sat-surface)]/96 backdrop-blur-md border-t border-[var(--sat-border)] shadow-[0_-6px_22px_rgba(15,23,42,0.08)] pb-safe min-h-[68px] flex items-center justify-start sm:justify-around gap-0.5 overflow-x-auto snap-x px-1.5 py-1.5">
-        {navTabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setActiveTab(t.id)}
-            className={`flex-1 min-w-[54px] shrink-0 snap-center min-h-[54px] px-1 rounded-2xl flex flex-col items-center justify-center gap-1 text-[10px] font-extrabold leading-tight transition-all duration-150 active:scale-95 ${
-              activeTab === t.id
-                ? 'sat-text-primary bg-[var(--sat-primary-soft)] shadow-xs'
-                : 'text-[var(--sat-text-muted)] hover:bg-[var(--sat-surface-muted)] hover:text-[var(--sat-text)]'
-            }`}
-          >
-            {t.mobileIcon}
-            <span className="whitespace-nowrap">{t.mobileLabel}</span>
-          </button>
-        ))}
+      {/* Mobile 5-Item Bottom Bar */}
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--sat-surface)]/96 backdrop-blur-md border-t border-[var(--sat-border)] shadow-[0_-6px_22px_rgba(15,23,42,0.08)] min-h-[76px] flex items-center justify-around px-1.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]">
+        {mobilePrimaryIds.map((id) => {
+          const item = navItems.find((n) => n.id === id);
+          if (!item) return null;
+          const Icon = item.icon;
+          const active = activeTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`flex-1 min-h-[58px] mx-0.5 rounded-2xl flex flex-col items-center justify-center gap-1 text-[12px] font-bold transition cursor-pointer ${
+                active ? 'sat-text-primary bg-[var(--sat-primary-soft)]' : 'text-[var(--sat-text-muted)]'
+              }`}
+            >
+              <Icon className="w-[22px] h-[22px]" />
+              <span className="whitespace-nowrap">{item.shortLabel}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setShowMoreDrawer(true)}
+          className={`flex-1 min-h-[58px] mx-0.5 rounded-2xl flex flex-col items-center justify-center gap-1 text-[12px] font-bold transition cursor-pointer ${
+            showMoreDrawer || !mobilePrimaryIds.includes(activeTab)
+              ? 'sat-text-primary bg-[var(--sat-primary-soft)]'
+              : 'text-[var(--sat-text-muted)]'
+          }`}
+        >
+          <Menu className="w-[22px] h-[22px]" />
+          <span className="whitespace-nowrap">المزيد</span>
+        </button>
       </nav>
+
+      {/* Mobile All-Sections Drawer Grid */}
+      {showMoreDrawer && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 bg-black/50 flex items-end"
+          onClick={() => setShowMoreDrawer(false)}
+        >
+          <div
+            className="w-full max-h-[82vh] overflow-y-auto rounded-t-3xl bg-[var(--sat-surface)] border-t border-[var(--sat-border)] p-4 pb-8 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold">جميع أقسام {config.appName}</h3>
+              <button
+                type="button"
+                onClick={() => setShowMoreDrawer(false)}
+                aria-label="إغلاق"
+                className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2.5">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setShowMoreDrawer(false);
+                    }}
+                    className={`min-h-[72px] p-2 rounded-2xl border flex flex-col items-center justify-center gap-1.5 text-[11px] font-bold text-center cursor-pointer ${
+                      active
+                        ? 'border-[var(--sat-primary)] bg-[var(--sat-primary-soft)] sat-text-primary'
+                        : 'border-[var(--sat-border)] bg-[var(--sat-surface-muted)]/60 text-[var(--sat-text)]'
+                    }`}
+                  >
+                    <Icon className="w-5 h-5 shrink-0" />
+                    <span className="leading-tight line-clamp-2">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Optional Arabize Preview Modal */}
+      {showArabizeModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-5"
+          onClick={() => setShowArabizeModal(false)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[88vh] overflow-y-auto sat-card rounded-3xl p-4 sm:p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <ArabizeView
+              channels={channels}
+              satellites={satellites}
+              selectedSatId={selectedSatId}
+              onApplyNames={handleApplyArabizeNames}
+              onRevertAll={handleRevertArabization}
+              notify={showToast}
+              isModal
+              autoStart
+              onClose={() => setShowArabizeModal(false)}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Channel Edit / Add Modal */}
       {showChannelModal && (
@@ -1665,14 +2262,20 @@ export default function App() {
 
       {/* Export All Formats Modal */}
       {showExportAllModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-sm sat-card rounded-3xl p-5 shadow-xl space-y-3">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setShowExportAllModal(false)}
+        >
+          <div
+            className="w-full max-w-sm sat-card rounded-3xl p-5 shadow-xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between mb-1">
               <h3 className="text-base font-extrabold">حفظ وتصدير بكل الصيغ</h3>
               <button
                 type="button"
                 onClick={() => setShowExportAllModal(false)}
-                className="p-1.5 rounded-lg hover:bg-[var(--sat-surface-muted)]"
+                className="p-1.5 rounded-lg hover:bg-[var(--sat-surface-muted)] cursor-pointer"
                 aria-label="إغلاق"
               >
                 <X className="w-5 h-5" />
@@ -1686,7 +2289,7 @@ export default function App() {
                   setShowExportAllModal(false);
                   showToast('تم تصدير XML.', 'success');
                 }}
-                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right"
+                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right cursor-pointer"
               >
                 ملف XML (أجهزة GX / عام)
               </button>
@@ -1697,7 +2300,7 @@ export default function App() {
                   setShowExportAllModal(false);
                   showToast('تم تصدير CSV.', 'success');
                 }}
-                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right"
+                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right cursor-pointer"
               >
                 جدول Excel / CSV
               </button>
@@ -1708,7 +2311,7 @@ export default function App() {
                   setShowExportAllModal(false);
                   showToast('تم تصدير TXT.', 'success');
                 }}
-                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right"
+                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right cursor-pointer"
               >
                 ملف نصي منظم (TXT)
               </button>
@@ -1719,9 +2322,9 @@ export default function App() {
                   setShowExportAllModal(false);
                   showToast('تم تصدير M3U.', 'success');
                 }}
-                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right"
+                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right cursor-pointer"
               >
-                قائمة M3U
+                فهرس M3U
               </button>
               <button
                 type="button"
@@ -1730,7 +2333,7 @@ export default function App() {
                   setShowExportAllModal(false);
                   showToast('تم تصدير باقة Enigma2.', 'success');
                 }}
-                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right"
+                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right cursor-pointer"
               >
                 باقة Enigma2 (.tv)
               </button>
@@ -1741,9 +2344,19 @@ export default function App() {
                   setShowExportAllModal(false);
                   showToast('تم تصدير JSON.', 'success');
                 }}
-                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right"
+                className="min-h-[42px] px-4 rounded-xl sat-surface-muted text-sm font-bold hover:brightness-95 text-right cursor-pointer"
               >
                 نسخة JSON كاملة
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExportAllModal(false);
+                  setActiveTab('converter');
+                }}
+                className="min-h-[42px] px-4 rounded-xl sat-btn-soft-primary text-sm font-bold text-right cursor-pointer"
+              >
+                تحويل متقدم (Samsung / LG / Sony / lamedb)...
               </button>
             </div>
           </div>
@@ -1759,7 +2372,7 @@ export default function App() {
         onNavigate={(tab) => setActiveTab(tab)}
       />
 
-      {/* Mobile-Safe Wrapped Toast (never clips on phone screens!) */}
+      {/* Mobile-Safe Wrapped Toast */}
       {toast && (
         <div
           role="status"
@@ -1775,7 +2388,6 @@ export default function App() {
         </div>
       )}
 
-      <PWAInstallBanner />
       <OfflineIndicator />
     </div>
   );
