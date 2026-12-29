@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#0F296D"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="160" y1="120" x2="360" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCD34D"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="186" stroke="rgba(255,255,255,0.12)" stroke-width="4" fill="none"/>
+  <!-- Satellite Signal Arcs -->
+  <path d="M294 146C334 156 364 186 374 226" stroke="url(#gold)" stroke-width="18" stroke-linecap="round"/>
+  <path d="M284 186C306 192 322 208 328 230" stroke="url(#gold)" stroke-width="16" stroke-linecap="round"/>
+  <!-- Dish -->
+  <path d="M168 188C138 238 154 306 204 338C254 370 322 356 354 306L168 188Z" fill="#FFFFFF"/>
+  <path d="M261 247L322 186" stroke="#1D4ED8" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="328" cy="180" r="18" fill="#F59E0B" stroke="#FFFFFF" stroke-width="6"/>
+  <!-- Base stand -->
+  <path d="M214 352L184 402H328L286 346" fill="none" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="158" y="396" width="196" height="22" rx="11" fill="url(#gold)"/>
+</svg>

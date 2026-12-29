@@ -1,0 +1,241 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCodeHash(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
+    function isHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isSafeUrl(val) {
+      return val is string && val.size() <= 500 && (
+        val.size() == 0 ||
+        val.matches('^https://.*') ||
+        val.matches('^http://.*')
+      );
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && (
+          request.auth.token.email == 'eeee98640@gmail.com' ||
+          request.auth.token.email == 'anamoshkela50@gmail.com'
+        );
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll(['appName', 'developerName', 'developerChannelName', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly([
+          'appName', 'appSubtitle', 'developerName', 'developerChannelName', 'autoAddDevChannel',
+          'announcement', 'showAnnouncement', 'maintenanceMode', 'maintenanceMessage',
+          'loginTitle', 'loginRequestText', 'contactFooterText', 'whatsappLink', 'telegramLink',
+          'lightPrimary', 'lightAccent', 'lightDanger', 'lightCanvas',
+          'darkPrimary', 'darkAccent', 'darkDanger', 'darkCanvas',
+          'defaultTheme', 'defaultViewMode', 'cardsDensity',
+          'showSatellitesTab', 'showImportTab', 'showFirmwareTab', 'showBissTab',
+          'enableArabize', 'enableExportAll', 'navLabels', 'customLinks',
+          'updatedAt', 'updatedBy'
+        ])
+        && data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 60
+        && data.developerName is string && data.developerName.size() >= 1 && data.developerName.size() <= 80
+        && data.developerChannelName is string && data.developerChannelName.size() >= 1 && data.developerChannelName.size() <= 80
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp
+        && (!('appSubtitle' in data) || (data.appSubtitle is string && data.appSubtitle.size() <= 120))
+        && (!('autoAddDevChannel' in data) || data.autoAddDevChannel is bool)
+        && (!('announcement' in data) || (data.announcement is string && data.announcement.size() <= 400))
+        && (!('showAnnouncement' in data) || data.showAnnouncement is bool)
+        && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
+        && (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 400))
+        && (!('loginTitle' in data) || (data.loginTitle is string && data.loginTitle.size() <= 100))
+        && (!('loginRequestText' in data) || (data.loginRequestText is string && data.loginRequestText.size() <= 160))
+        && (!('contactFooterText' in data) || (data.contactFooterText is string && data.contactFooterText.size() <= 160))
+        && (!('whatsappLink' in data) || (data.whatsappLink is string && data.whatsappLink.size() <= 300))
+        && (!('telegramLink' in data) || (data.telegramLink is string && data.telegramLink.size() <= 300))
+        && (!('lightPrimary' in data) || isHexColor(data.lightPrimary))
+        && (!('lightAccent' in data) || isHexColor(data.lightAccent))
+        && (!('lightDanger' in data) || isHexColor(data.lightDanger))
+        && (!('lightCanvas' in data) || isHexColor(data.lightCanvas))
+        && (!('darkPrimary' in data) || isHexColor(data.darkPrimary))
+        && (!('darkAccent' in data) || isHexColor(data.darkAccent))
+        && (!('darkDanger' in data) || isHexColor(data.darkDanger))
+        && (!('darkCanvas' in data) || isHexColor(data.darkCanvas))
+        && (!('defaultTheme' in data) || (data.defaultTheme == 'light' || data.defaultTheme == 'dark'))
+        && (!('defaultViewMode' in data) || (data.defaultViewMode == 'cards' || data.defaultViewMode == 'table'))
+        && (!('cardsDensity' in data) || (data.cardsDensity == 'comfortable' || data.cardsDensity == 'compact'))
+        && (!('showSatellitesTab' in data) || data.showSatellitesTab is bool)
+        && (!('showImportTab' in data) || data.showImportTab is bool)
+        && (!('showFirmwareTab' in data) || data.showFirmwareTab is bool)
+        && (!('showBissTab' in data) || data.showBissTab is bool)
+        && (!('enableArabize' in data) || data.enableArabize is bool)
+        && (!('enableExportAll' in data) || data.enableExportAll is bool)
+        && (!('navLabels' in data) || (data.navLabels is map && data.navLabels.size() <= 12))
+        && (!('customLinks' in data) || (data.customLinks is list && data.customLinks.size() <= 12));
+    }
+
+    function isValidAccessCode(data) {
+      return data.keys().hasAll(['codeHash', 'mask', 'active', 'deviceId', 'createdAt', 'createdBy'])
+        && data.keys().hasOnly([
+          'codeHash', 'mask', 'label', 'active', 'expiresAt',
+          'deviceId', 'lastUsedAt', 'createdAt', 'updatedAt', 'createdBy'
+        ])
+        && isValidCodeHash(data.codeHash)
+        && data.mask is string && data.mask.size() >= 4 && data.mask.size() <= 32
+        && data.active is bool
+        && data.deviceId is string && data.deviceId.size() <= 128
+        && data.createdAt is timestamp
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && (!('label' in data) || (data.label is string && data.label.size() <= 80))
+        && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
+        && (!('lastUsedAt' in data) || data.lastUsedAt == null || data.lastUsedAt is timestamp)
+        && (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp);
+    }
+
+    function isValidPinnedFirmware(data) {
+      return data.keys().hasAll(['title', 'receiverType', 'pinnedBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'title', 'receiverType', 'processor', 'version',
+          'releaseDate', 'features', 'sourceName', 'sourceUrl',
+          'notes', 'pinnedBy', 'createdAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.receiverType is string && data.receiverType.size() >= 1 && data.receiverType.size() <= 80
+        && data.pinnedBy is string && data.pinnedBy.size() >= 1 && data.pinnedBy.size() <= 128
+        && data.createdAt is timestamp
+        && (!('id' in data) || isValidId(data.id))
+        && (!('processor' in data) || (data.processor is string && data.processor.size() <= 80))
+        && (!('version' in data) || (data.version is string && data.version.size() <= 60))
+        && (!('releaseDate' in data) || (data.releaseDate is string && data.releaseDate.size() <= 40))
+        && (!('features' in data) || (data.features is list && data.features.size() <= 20 && (data.features.size() == 0 || data.features[0] is string)))
+        && (!('sourceName' in data) || (data.sourceName is string && data.sourceName.size() <= 100))
+        && (!('sourceUrl' in data) || isSafeUrl(data.sourceUrl))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 600));
+    }
+
+    function isValidPinnedBiss(data) {
+      return data.keys().hasAll(['channelName', 'key', 'pinnedBy', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'channelName', 'satellite', 'frequency', 'polar',
+          'symbolRate', 'sid', 'key', 'date', 'sourceName',
+          'sourceUrl', 'notes', 'pinnedBy', 'createdAt'
+        ])
+        && data.channelName is string && data.channelName.size() >= 1 && data.channelName.size() <= 120
+        && data.key is string && data.key.size() >= 8 && data.key.size() <= 64
+        && data.pinnedBy is string && data.pinnedBy.size() >= 1 && data.pinnedBy.size() <= 128
+        && data.createdAt is timestamp
+        && (!('id' in data) || isValidId(data.id))
+        && (!('satellite' in data) || (data.satellite is string && data.satellite.size() <= 80))
+        && (!('frequency' in data) || (data.frequency is string && data.frequency.size() <= 40))
+        && (!('polar' in data) || (data.polar is string && data.polar.size() <= 10))
+        && (!('symbolRate' in data) || (data.symbolRate is string && data.symbolRate.size() <= 40))
+        && (!('sid' in data) || (data.sid is string && data.sid.size() <= 20))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 40))
+        && (!('sourceName' in data) || (data.sourceName is string && data.sourceName.size() <= 100))
+        && (!('sourceUrl' in data) || isSafeUrl(data.sourceUrl))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400));
+    }
+
+    // Connection test doc
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // Public global app configuration (owner-writable only)
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'main';
+      allow list: if isAdmin();
+      allow create: if isAdmin() && configId == 'main' && isValidAppConfig(incoming()) && incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && configId == 'main' && isValidAppConfig(incoming()) && incoming().updatedBy == request.auth.uid && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Hashed user access codes (never listed by non-admins)
+    match /accessCodes/{codeHash} {
+      allow get: if isValidCodeHash(codeHash);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidCodeHash(codeHash)
+        && isValidAccessCode(incoming())
+        && incoming().codeHash == codeHash
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidCodeHash(codeHash) && isValidAccessCode(incoming()) && (
+        (
+          isAdmin()
+          && incoming().codeHash == existing().codeHash
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+        ) || (
+          incoming().diff(existing()).affectedKeys().hasOnly(['deviceId', 'lastUsedAt'])
+          && existing().active == true
+          && (existing().expiresAt == null || existing().expiresAt > request.time)
+          && (existing().deviceId == '' || existing().deviceId == incoming().deviceId)
+          && incoming().deviceId is string
+          && incoming().deviceId.size() >= 8
+          && incoming().deviceId.size() <= 128
+          && incoming().lastUsedAt == request.time
+        )
+      );
+      allow delete: if isAdmin() && isValidCodeHash(codeHash);
+    }
+
+    // Owner-pinned firmware releases (public read for all app users)
+    match /pinnedFirmware/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if resource.data.title is string;
+      allow create: if isAdmin()
+        && isValidId(itemId)
+        && isValidPinnedFirmware(incoming())
+        && incoming().pinnedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(itemId)
+        && isValidPinnedFirmware(incoming())
+        && incoming().pinnedBy == existing().pinnedBy
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // Owner-pinned BISS keys (public read for all app users)
+    match /pinnedBiss/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if resource.data.channelName is string;
+      allow create: if isAdmin()
+        && isValidId(itemId)
+        && isValidPinnedBiss(incoming())
+        && incoming().pinnedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(itemId)
+        && isValidPinnedBiss(incoming())
+        && incoming().pinnedBy == existing().pinnedBy
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+  }
+}

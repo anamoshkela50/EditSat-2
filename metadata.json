@@ -1,0 +1,6 @@
+{
+  "name": "SATNEXUS — محرر قنوات الريسيفر",
+  "description": "محرر قنوات وأقمار الريسيفر الاحترافي مع دعم جميع الصيغ والترميز العربي والبحث عن السوفتات وشفرات BISS. تطوير: Esmail Galhoum",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

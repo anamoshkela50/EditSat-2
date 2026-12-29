@@ -1,0 +1,125 @@
+{
+  "entities": {
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global application settings, live theme colors, identity, contact links, and layout preferences controlled by the owner.",
+      "type": "object",
+      "properties": {
+        "appName": { "type": "string", "maxLength": 60 },
+        "appSubtitle": { "type": "string", "maxLength": 120 },
+        "developerName": { "type": "string", "maxLength": 80 },
+        "developerChannelName": { "type": "string", "maxLength": 80 },
+        "autoAddDevChannel": { "type": "boolean" },
+        "announcement": { "type": "string", "maxLength": 400 },
+        "showAnnouncement": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 400 },
+        "loginTitle": { "type": "string", "maxLength": 100 },
+        "loginRequestText": { "type": "string", "maxLength": 160 },
+        "contactFooterText": { "type": "string", "maxLength": 160 },
+        "whatsappLink": { "type": "string", "maxLength": 300 },
+        "telegramLink": { "type": "string", "maxLength": 300 },
+        "lightPrimary": { "type": "string", "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "lightAccent": { "type": "string", "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "lightDanger": { "type": "string", "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "lightCanvas": { "type": "string", "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "darkPrimary": { "type": "string", "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "darkAccent": { "type": "string", "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "darkDanger": { "type": "string", "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "darkCanvas": { "type": "string", "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "defaultTheme": { "type": "string", "enum": ["light", "dark"] },
+        "defaultViewMode": { "type": "string", "enum": ["cards", "table"] },
+        "cardsDensity": { "type": "string", "enum": ["comfortable", "compact"] },
+        "showSatellitesTab": { "type": "boolean" },
+        "showImportTab": { "type": "boolean" },
+        "showFirmwareTab": { "type": "boolean" },
+        "showBissTab": { "type": "boolean" },
+        "enableArabize": { "type": "boolean" },
+        "enableExportAll": { "type": "boolean" },
+        "navLabels": { "type": "object" },
+        "customLinks": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["appName", "developerName", "developerChannelName"]
+    },
+    "AccessCode": {
+      "title": "AccessCode",
+      "description": "Hashed access code for authorized users with single-device locking and optional expiration.",
+      "type": "object",
+      "properties": {
+        "codeHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "mask": { "type": "string", "maxLength": 32 },
+        "label": { "type": "string", "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "deviceId": { "type": "string", "maxLength": 128 },
+        "lastUsedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["codeHash", "mask", "active", "deviceId", "createdAt", "createdBy"]
+    },
+    "PinnedFirmware": {
+      "title": "PinnedFirmware",
+      "description": "Owner-pinned satellite receiver firmware item visible to all users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 180 },
+        "receiverType": { "type": "string", "maxLength": 80 },
+        "processor": { "type": "string", "maxLength": 80 },
+        "version": { "type": "string", "maxLength": 60 },
+        "releaseDate": { "type": "string", "maxLength": 40 },
+        "features": { "type": "array" },
+        "sourceName": { "type": "string", "maxLength": 100 },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "pinnedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "receiverType", "pinnedBy", "createdAt"]
+    },
+    "PinnedBiss": {
+      "title": "PinnedBiss",
+      "description": "Owner-pinned BISS key entry visible to all users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "channelName": { "type": "string", "maxLength": 120 },
+        "satellite": { "type": "string", "maxLength": 80 },
+        "frequency": { "type": "string", "maxLength": 40 },
+        "polar": { "type": "string", "maxLength": 10 },
+        "symbolRate": { "type": "string", "maxLength": 40 },
+        "sid": { "type": "string", "maxLength": 20 },
+        "key": { "type": "string", "maxLength": 64 },
+        "date": { "type": "string", "maxLength": 40 },
+        "sourceName": { "type": "string", "maxLength": 100 },
+        "sourceUrl": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "pinnedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["channelName", "key", "pinnedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Live global configuration controlled exclusively by the owner."
+    },
+    "/accessCodes/{codeHash}": {
+      "schema": { "$ref": "#/entities/AccessCode" },
+      "description": "Hashed user access codes; owner can manage all, users can only validate a known hash and bind their own deviceId once."
+    },
+    "/pinnedFirmware/{itemId}": {
+      "schema": { "$ref": "#/entities/PinnedFirmware" },
+      "description": "Firmware releases pinned by the owner for all users."
+    },
+    "/pinnedBiss/{itemId}": {
+      "schema": { "$ref": "#/entities/PinnedBiss" },
+      "description": "BISS keys pinned by the owner for all users."
+    }
+  }
+}

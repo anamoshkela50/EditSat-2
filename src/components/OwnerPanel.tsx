@@ -1,0 +1,952 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+} from 'firebase/firestore';
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  KeyRound,
+  Layout,
+  Loader2,
+  Palette,
+  Plus,
+  RefreshCw,
+  Save,
+  Settings,
+  Smartphone,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  generateRandomAccessCode,
+  makeId,
+  maskAccessCode,
+  normalizeSafeUrl,
+  normalizeTelegramUrl,
+  normalizeWhatsAppUrl,
+  sha256Hex,
+  triggerDownload,
+} from '../lib/utils';
+import type { AccessCodeRecord, AppConfig, CustomLinkItem } from '../types';
+
+interface OwnerPanelProps {
+  config: AppConfig;
+  ownerUid: string;
+  onSaveConfig: (next: AppConfig) => Promise<void>;
+  onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
+}
+
+type OwnerSubTab = 'codes' | 'identity' | 'theme' | 'layout' | 'links';
+
+const THEME_PRESETS = [
+  {
+    name: 'أزرق EditSat (افتراضي)',
+    lightPrimary: '#0B57D0',
+    lightAccent: '#D9820B',
+    lightDanger: '#C93B47',
+    lightCanvas: '#F3F6FB',
+    darkPrimary: '#60A5FA',
+    darkAccent: '#F5B841',
+    darkDanger: '#F07178',
+    darkCanvas: '#0B1220',
+  },
+  {
+    name: 'زمردي مشرق',
+    lightPrimary: '#059669',
+    lightAccent: '#D97706',
+    lightDanger: '#DC2626',
+    lightCanvas: '#F2F9F6',
+    darkPrimary: '#10B981',
+    darkAccent: '#FBBF24',
+    darkDanger: '#EF4444',
+    darkCanvas: '#071712',
+  },
+  {
+    name: 'سماوي حيوي',
+    lightPrimary: '#0284C7',
+    lightAccent: '#EA580C',
+    lightDanger: '#DC2626',
+    lightCanvas: '#F2F8FC',
+    darkPrimary: '#38BDF8',
+    darkAccent: '#FB923C',
+    darkDanger: '#EF4444',
+    darkCanvas: '#081523',
+  },
+  {
+    name: 'كلاسيكي ذهبي',
+    lightPrimary: '#1E40AF',
+    lightAccent: '#B45309',
+    lightDanger: '#B91C1C',
+    lightCanvas: '#F8FAFC',
+    darkPrimary: '#60A5FA',
+    darkAccent: '#F59E0B',
+    darkDanger: '#F87171',
+    darkCanvas: '#0F172A',
+  },
+];
+
+export const OwnerPanel: React.FC<OwnerPanelProps> = ({
+  config,
+  ownerUid,
+  onSaveConfig,
+  onToast,
+}) => {
+  const [subTab, setSubTab] = useState<OwnerSubTab>('codes');
+  const [draft, setDraft] = useState<AppConfig>(config);
+  const [saving, setSaving] = useState(false);
+
+  // Access codes state
+  const [codes, setCodes] = useState<AccessCodeRecord[]>([]);
+  const [loadingCodes, setLoadingCodes] = useState(false);
+  const [genCount, setGenCount] = useState(1);
+  const [genLabel, setGenLabel] = useState('');
+  const [genDays, setGenDays] = useState<number>(30);
+  const [generating, setGenerating] = useState(false);
+  const [generatedBatch, setGeneratedBatch] = useState<string[]>([]);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Custom links form
+  const [newLinkTitle, setNewLinkTitle] = useState('');
+  const [newLinkUrl, setNewLinkUrl] = useState('');
+
+  useEffect(() => {
+    setDraft(config);
+  }, [config]);
+
+  const loadCodes = useCallback(async () => {
+    setLoadingCodes(true);
+    try {
+      const q = query(collection(db, 'accessCodes'), limit(100));
+      const snap = await getDocs(q);
+      const list: AccessCodeRecord[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as {
+          codeHash: string;
+          mask: string;
+          label?: string;
+          active: boolean;
+          expiresAt?: Timestamp | null;
+          deviceId: string;
+          lastUsedAt?: Timestamp | null;
+          createdAt?: Timestamp | null;
+          updatedAt?: Timestamp | null;
+          createdBy: string;
+        };
+        list.push({
+          codeHash: data.codeHash,
+          mask: data.mask,
+          label: data.label || '',
+          active: data.active,
+          expiresAt: data.expiresAt ? data.expiresAt.toDate().toISOString() : null,
+          deviceId: data.deviceId || '',
+          lastUsedAt: data.lastUsedAt ? data.lastUsedAt.toDate().toISOString() : null,
+          createdAt: data.createdAt ? data.createdAt.toDate().toISOString() : '',
+          updatedAt: data.updatedAt ? data.updatedAt.toDate().toISOString() : null,
+          createdBy: data.createdBy,
+        });
+      });
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      setCodes(list);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'accessCodes');
+    } finally {
+      setLoadingCodes(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadCodes().catch(() => {
+      onToast('تعذّر تحميل قائمة الأكواد.', 'error');
+    });
+  }, [loadCodes, onToast]);
+
+  const handleGenerateCodes = async () => {
+    const count = Math.max(1, Math.min(50, Math.floor(genCount) || 1));
+    setGenerating(true);
+    const createdPlain: string[] = [];
+    try {
+      const expiresAt =
+        genDays > 0
+          ? Timestamp.fromDate(new Date(Date.now() + genDays * 24 * 60 * 60 * 1000))
+          : null;
+
+      for (let i = 0; i < count; i++) {
+        const plain = generateRandomAccessCode();
+        const codeHash = await sha256Hex(plain);
+        const mask = maskAccessCode(plain);
+        const ref = doc(db, 'accessCodes', codeHash);
+        await setDoc(ref, {
+          codeHash,
+          mask,
+          label: (genLabel.trim() || (count > 1 ? `دفعة ${i + 1}` : 'مستخدم')).slice(0, 80),
+          active: true,
+          expiresAt,
+          deviceId: '',
+          lastUsedAt: null,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+          createdBy: ownerUid,
+        });
+        createdPlain.push(plain);
+      }
+      setGeneratedBatch(createdPlain);
+      onToast(`تم إنشاء ${createdPlain.length} كود دخول بنجاح.`, 'success');
+      await loadCodes();
+    } catch (err) {
+      onToast('تعذّر إنشاء الأكواد. حاول مرة أخرى.', 'error');
+      handleFirestoreError(err, OperationType.CREATE, 'accessCodes');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleToggleActive = async (rec: AccessCodeRecord) => {
+    try {
+      await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
+        active: !rec.active,
+        updatedAt: serverTimestamp(),
+      });
+      setCodes((prev) =>
+        prev.map((c) => (c.codeHash === rec.codeHash ? { ...c, active: !c.active } : c))
+      );
+      onToast(rec.active ? 'تم إيقاف الكود.' : 'تم تفعيل الكود.', 'success');
+    } catch {
+      onToast('تعذّر تحديث حالة الكود.', 'error');
+    }
+  };
+
+  const handleResetDevice = async (rec: AccessCodeRecord) => {
+    try {
+      await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
+        deviceId: '',
+        updatedAt: serverTimestamp(),
+      });
+      setCodes((prev) =>
+        prev.map((c) => (c.codeHash === rec.codeHash ? { ...c, deviceId: '' } : c))
+      );
+      onToast('تم فك قفل الجهاز عن الكود.', 'success');
+    } catch {
+      onToast('تعذّر فك قفل الجهاز.', 'error');
+    }
+  };
+
+  const handleDeleteCode = async (rec: AccessCodeRecord) => {
+    try {
+      await deleteDoc(doc(db, 'accessCodes', rec.codeHash));
+      setCodes((prev) => prev.filter((c) => c.codeHash !== rec.codeHash));
+      onToast('تم حذف الكود نهائياً.', 'success');
+    } catch {
+      onToast('تعذّر حذف الكود.', 'error');
+    }
+  };
+
+  const copyText = async (text: string, id: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1800);
+      onToast('تم النسخ بنجاح.', 'success');
+    } catch {
+      onToast('تعذّر النسخ تلقائياً.', 'error');
+    }
+  };
+
+  const handleSaveAll = async () => {
+    setSaving(true);
+    try {
+      const cleanedLinks: CustomLinkItem[] = draft.customLinks
+        .map((l) => ({ ...l, url: normalizeSafeUrl(l.url) }))
+        .filter((l) => l.title.trim() && l.url);
+
+      await onSaveConfig({
+        ...draft,
+        customLinks: cleanedLinks.slice(0, 12),
+      });
+      onToast('تم حفظ جميع إعدادات التطبيق ونشرها فوراً.', 'success');
+    } catch {
+      onToast('تعذّر حفظ الإعدادات. تأكد من اتصالك بالإنترنت.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleExportBackup = () => {
+    triggerDownload(
+      new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json;charset=utf-8' }),
+      'editsat_config_backup.json'
+    );
+    onToast('تم تنزيل نسخة احتياطية للإعدادات.', 'success');
+  };
+
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text()) as Partial<AppConfig>;
+      setDraft((prev) => ({ ...prev, ...parsed }));
+      onToast('تم استيراد النسخة الاحتياطية — اضغط «حفظ ونشر» لتطبيقها.', 'info');
+    } catch {
+      onToast('ملف النسخة الاحتياطية غير صالح.', 'error');
+    }
+    e.target.value = '';
+  };
+
+  const waPreview = normalizeWhatsAppUrl(draft.whatsappLink);
+  const tgPreview = normalizeTelegramUrl(draft.telegramLink);
+
+  const subTabs: Array<{ id: OwnerSubTab; label: string; icon: React.ReactNode }> = [
+    { id: 'codes', label: 'أكواد الدخول', icon: <KeyRound className="w-4 h-4" /> },
+    { id: 'identity', label: 'الهوية والنصوص', icon: <Settings className="w-4 h-4" /> },
+    { id: 'theme', label: 'الألوان', icon: <Palette className="w-4 h-4" /> },
+    { id: 'layout', label: 'التخطيط والأقسام', icon: <Layout className="w-4 h-4" /> },
+    { id: 'links', label: 'التواصل والروابط', icon: <ExternalLink className="w-4 h-4" /> },
+  ];
+
+  return (
+    <div className="space-y-5">
+      {/* Header + Save Action */}
+      <div className="sat-card rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-extrabold">لوحة تحكم المالك</h2>
+          <p className="text-xs text-[var(--sat-text-muted)]">
+            التعديلات والأكواد تُحفظ مباشرة وتُطبّق فوراً على جميع المستخدمين.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportBackup}
+            className="min-h-[40px] px-3 rounded-xl border border-[var(--sat-border)] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[var(--sat-surface-muted)]"
+          >
+            <Download className="w-4 h-4" />
+            <span>نسخ احتياطي</span>
+          </button>
+          <label className="min-h-[40px] px-3 rounded-xl border border-[var(--sat-border)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-[var(--sat-surface-muted)]">
+            <Upload className="w-4 h-4" />
+            <span>استعادة</span>
+            <input type="file" accept=".json" onChange={handleImportBackup} className="hidden" />
+          </label>
+          <button
+            type="button"
+            onClick={handleSaveAll}
+            disabled={saving}
+            className="min-h-[40px] px-4 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
+          >
+            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            <span>حفظ ونشر الإعدادات</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Sub Tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        {subTabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setSubTab(t.id)}
+            className={`min-h-[42px] px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition ${
+              subTab === t.id
+                ? 'sat-btn-primary shadow-sm'
+                : 'sat-card hover:bg-[var(--sat-surface-muted)]'
+            }`}
+          >
+            {t.icon}
+            <span>{t.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* ACCESS CODES TAB */}
+      {subTab === 'codes' && (
+        <div className="space-y-4">
+          <div className="sat-card rounded-2xl p-4 sm:p-5 space-y-4">
+            <h3 className="text-base font-bold">إنشاء أكواد عشوائية للمستخدمين</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[var(--sat-text-muted)] mb-1">اسم / ملاحظة</label>
+                <input
+                  type="text"
+                  value={genLabel}
+                  onChange={(e) => setGenLabel(e.target.value)}
+                  placeholder="مثال: أحمد"
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[var(--sat-text-muted)] mb-1">العدد (حتى 50)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={genCount}
+                  onChange={(e) => setGenCount(Number(e.target.value))}
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[var(--sat-text-muted)] mb-1">الصلاحية (يوم / 0 دائم)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={3650}
+                  value={genDays}
+                  onChange={(e) => setGenDays(Number(e.target.value))}
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm tabular-nums"
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={handleGenerateCodes}
+                  disabled={generating}
+                  className="w-full min-h-[42px] rounded-xl sat-btn-primary text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-60"
+                >
+                  {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  <span>توليد الأكواد</span>
+                </button>
+              </div>
+            </div>
+
+            {generatedBatch.length > 0 && (
+              <div className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-amber-800 dark:text-amber-300">
+                    تم إنشاء {generatedBatch.length} كود — انسخها أو حمّلها الآن (تُحفظ مشفّرة فقط):
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => copyText(generatedBatch.join('\n'), 'batch')}
+                      className="min-h-[36px] px-3 rounded-lg bg-amber-600 text-white text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      {copiedId === 'batch' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>نسخ الكل</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        triggerDownload(
+                          new Blob([generatedBatch.join('\n')], { type: 'text/plain;charset=utf-8' }),
+                          `EditSat_codes_${new Date().toISOString().slice(0, 10)}.txt`
+                        )
+                      }
+                      className="min-h-[36px] px-3 rounded-lg bg-slate-900 text-white text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>TXT</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {generatedBatch.map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => copyText(code, code)}
+                      className="flex items-center justify-between px-3 py-2 rounded-lg sat-card font-mono-data text-sm font-bold hover:border-[var(--sat-primary)]"
+                    >
+                      <span dir="ltr">{code}</span>
+                      {copiedId === code ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4 text-[var(--sat-text-muted)]" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="sat-card rounded-2xl p-4 sm:p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-base font-bold">الأكواد المسجلة ({codes.length})</h3>
+              <button
+                type="button"
+                onClick={loadCodes}
+                className="min-h-[38px] px-3 rounded-xl border border-[var(--sat-border)] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[var(--sat-surface-muted)]"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingCodes ? 'animate-spin' : ''}`} />
+                <span>تحديث</span>
+              </button>
+            </div>
+
+            {codes.length === 0 ? (
+              <p className="text-sm text-[var(--sat-text-muted)] py-6 text-center">
+                لا توجد أكواد بعد. قم بإنشاء أول كود من الأعلى.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {codes.map((rec) => {
+                  const expired = rec.expiresAt ? new Date(rec.expiresAt).getTime() < Date.now() : false;
+                  return (
+                    <div
+                      key={rec.codeHash}
+                      className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)]"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-sm font-bold">
+                          <span dir="ltr" className="font-mono-data">{rec.mask}</span>
+                          <span className="text-[var(--sat-text-muted)]">·</span>
+                          <span className="truncate">{rec.label || 'مستخدم'}</span>
+                        </div>
+                        <div className="text-xs text-[var(--sat-text-muted)] mt-0.5 flex flex-wrap items-center gap-2">
+                          <span>{rec.active ? (expired ? 'منتهي الصلاحية' : 'نشط') : 'موقوف'}</span>
+                          <span>·</span>
+                          <span>{rec.deviceId ? 'مربوط بجهاز' : 'غير مستخدم بعد'}</span>
+                          {rec.expiresAt && (
+                            <>
+                              <span>·</span>
+                              <span className="tabular-nums">ينتهي: {rec.expiresAt.slice(0, 10)}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {rec.deviceId && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetDevice(rec)}
+                            title="فك قفل الجهاز"
+                            className="min-h-[38px] px-2.5 rounded-lg sat-card text-xs font-bold inline-flex items-center gap-1 hover:border-[var(--sat-primary)]"
+                          >
+                            <Smartphone className="w-3.5 h-3.5" />
+                            <span>فك الجهاز</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleToggleActive(rec)}
+                          className={`min-h-[38px] px-3 rounded-lg text-xs font-bold ${
+                            rec.active
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-emerald-600 text-white'
+                          }`}
+                        >
+                          {rec.active ? 'إيقاف' : 'تفعيل'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCode(rec)}
+                          aria-label="حذف الكود"
+                          className="min-h-[38px] min-w-[38px] rounded-lg sat-btn-danger flex items-center justify-center"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* IDENTITY & TEXTS TAB */}
+      {subTab === 'identity' && (
+        <div className="sat-card rounded-2xl p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-bold mb-1">اسم التطبيق</label>
+            <input
+              type="text"
+              maxLength={60}
+              value={draft.appName}
+              onChange={(e) => setDraft({ ...draft, appName: e.target.value })}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold mb-1">اسم المطور</label>
+            <input
+              type="text"
+              maxLength={80}
+              value={draft.developerName}
+              onChange={(e) => setDraft({ ...draft, developerName: e.target.value })}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold mb-1">اسم قناة المطور (آخر قناة على كل قمر)</label>
+            <input
+              type="text"
+              maxLength={80}
+              value={draft.developerChannelName}
+              onChange={(e) => setDraft({ ...draft, developerChannelName: e.target.value })}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+            />
+          </div>
+          <label className="flex items-center gap-3 p-3 rounded-xl bg-[var(--sat-surface-muted)] cursor-pointer self-end min-h-[42px]">
+            <input
+              type="checkbox"
+              checked={draft.autoAddDevChannel}
+              onChange={(e) => setDraft({ ...draft, autoAddDevChannel: e.target.checked })}
+              className="w-4 h-4 accent-[var(--sat-primary)]"
+            />
+            <span className="text-xs font-bold">إضافة قناة المطور تلقائياً كآخر قناة على كل قمر</span>
+          </label>
+          <div>
+            <label className="block text-xs font-bold mb-1">عنوان شاشة الدخول</label>
+            <input
+              type="text"
+              maxLength={100}
+              value={draft.loginTitle}
+              onChange={(e) => setDraft({ ...draft, loginTitle: e.target.value })}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold mb-1">عبارة طلب كود الدخول (الخارجية)</label>
+            <input
+              type="text"
+              maxLength={160}
+              value={draft.loginRequestText}
+              onChange={(e) => setDraft({ ...draft, loginRequestText: e.target.value })}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-xs font-bold mb-1">عبارة التواصل أسفل الصفحات</label>
+            <input
+              type="text"
+              maxLength={160}
+              value={draft.contactFooterText}
+              onChange={(e) => setDraft({ ...draft, contactFooterText: e.target.value })}
+              className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+            />
+          </div>
+          <div className="md:col-span-2 space-y-2 pt-2 border-t border-[var(--sat-border)]">
+            <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.showAnnouncement}
+                onChange={(e) => setDraft({ ...draft, showAnnouncement: e.target.checked })}
+                className="w-4 h-4 accent-[var(--sat-primary)]"
+              />
+              <span>إظهار شريط إعلان أعلى التطبيق</span>
+            </label>
+            <textarea
+              rows={2}
+              maxLength={400}
+              value={draft.announcement}
+              onChange={(e) => setDraft({ ...draft, announcement: e.target.value })}
+              placeholder="اكتب نص الإعلان أو التنبيه للمستخدمين..."
+              className="w-full px-3 py-2 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+            />
+          </div>
+          <div className="md:col-span-2 space-y-2 pt-2 border-t border-[var(--sat-border)]">
+            <label className="flex items-center gap-2 text-xs font-bold cursor-pointer text-red-600">
+              <input
+                type="checkbox"
+                checked={draft.maintenanceMode}
+                onChange={(e) => setDraft({ ...draft, maintenanceMode: e.target.checked })}
+                className="w-4 h-4 accent-red-600"
+              />
+              <span>تفعيل وضع الصيانة (يغلق التطبيق مؤقتاً أمام المستخدمين فقط)</span>
+            </label>
+            <textarea
+              rows={2}
+              maxLength={400}
+              value={draft.maintenanceMessage}
+              onChange={(e) => setDraft({ ...draft, maintenanceMessage: e.target.value })}
+              className="w-full px-3 py-2 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* THEME COLORS TAB */}
+      {subTab === 'theme' && (
+        <div className="sat-card rounded-2xl p-4 sm:p-5 space-y-5">
+          <div>
+            <h3 className="text-sm font-bold mb-2">قوالب ألوان سريعة</h3>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              {THEME_PRESETS.map((p) => (
+                <button
+                  key={p.name}
+                  type="button"
+                  onClick={() => setDraft({ ...draft, ...p })}
+                  className="p-3 rounded-xl border border-[var(--sat-border)] hover:border-[var(--sat-primary)] text-right space-y-2"
+                >
+                  <div className="flex gap-1.5">
+                    <span className="w-5 h-5 rounded-full" style={{ backgroundColor: p.lightPrimary }} />
+                    <span className="w-5 h-5 rounded-full" style={{ backgroundColor: p.lightAccent }} />
+                    <span className="w-5 h-5 rounded-full" style={{ backgroundColor: p.lightDanger }} />
+                  </div>
+                  <p className="text-xs font-bold">{p.name}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-3 border-t border-[var(--sat-border)]">
+            <div className="space-y-3">
+              <h4 className="text-sm font-bold">الوضع النهاري الساطع</h4>
+              {(
+                [
+                  ['lightPrimary', 'اللون الأساسي'],
+                  ['lightAccent', 'اللون الذهبي / الثانوي'],
+                  ['lightDanger', 'لون الحذف / التنبيه'],
+                  ['lightCanvas', 'لون الخلفية'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center justify-between gap-3 text-sm">
+                  <span>{label}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-data text-xs text-[var(--sat-text-muted)]">{draft[key]}</span>
+                    <input
+                      type="color"
+                      value={draft[key]}
+                      onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+                      className="w-10 h-8 rounded cursor-pointer border-0"
+                    />
+                  </div>
+                </label>
+              ))}
+            </div>
+
+            <div className="space-y-3">
+              <h4 className="text-sm font-bold">الوضع الليلي</h4>
+              {(
+                [
+                  ['darkPrimary', 'اللون الأساسي'],
+                  ['darkAccent', 'اللون الذهبي / الثانوي'],
+                  ['darkDanger', 'لون الحذف / التنبيه'],
+                  ['darkCanvas', 'لون الخلفية'],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center justify-between gap-3 text-sm">
+                  <span>{label}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-data text-xs text-[var(--sat-text-muted)]">{draft[key]}</span>
+                    <input
+                      type="color"
+                      value={draft[key]}
+                      onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+                      className="w-10 h-8 rounded cursor-pointer border-0"
+                    />
+                  </div>
+                </label>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LAYOUT & SECTIONS TAB */}
+      {subTab === 'layout' && (
+        <div className="sat-card rounded-2xl p-4 sm:p-5 space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-bold mb-1">المظهر الافتراضي</label>
+              <select
+                value={draft.defaultTheme}
+                onChange={(e) => setDraft({ ...draft, defaultTheme: e.target.value as 'light' | 'dark' })}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+              >
+                <option value="light">نهاري ساطع</option>
+                <option value="dark">ليلي مريح</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">طريقة عرض القنوات</label>
+              <select
+                value={draft.defaultViewMode}
+                onChange={(e) => setDraft({ ...draft, defaultViewMode: e.target.value as 'cards' | 'table' })}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+              >
+                <option value="cards">بطاقات</option>
+                <option value="table">جدول مضغوط</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">كثافة البطاقات</label>
+              <select
+                value={draft.cardsDensity}
+                onChange={(e) => setDraft({ ...draft, cardsDensity: e.target.value as 'comfortable' | 'compact' })}
+                className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+              >
+                <option value="comfortable">مريحة</option>
+                <option value="compact">مضغوطة (سريعة)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-3 border-t border-[var(--sat-border)]">
+            {(
+              [
+                ['showSatellitesTab', 'إظهار تبويب الأقمار'],
+                ['showImportTab', 'إظهار تبويب الاستيراد'],
+                ['showFirmwareTab', 'إظهار تبويب السوفتات'],
+                ['showBissTab', 'إظهار تبويب شفرات BISS'],
+                ['enableArabize', 'تفعيل ميزة التعريب'],
+                ['enableExportAll', 'تفعيل زر حفظ بكل الصيغ'],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="flex items-center gap-2.5 p-3 rounded-xl bg-[var(--sat-surface-muted)] cursor-pointer text-xs font-bold">
+                <input
+                  type="checkbox"
+                  checked={draft[key]}
+                  onChange={(e) => setDraft({ ...draft, [key]: e.target.checked })}
+                  className="w-4 h-4 accent-[var(--sat-primary)]"
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+
+          <div className="pt-3 border-t border-[var(--sat-border)]">
+            <h4 className="text-sm font-bold mb-3">تعديل أسماء القوائم</h4>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              {(
+                [
+                  ['channels', 'القنوات'],
+                  ['satellites', 'الأقمار'],
+                  ['frequencies', 'الترددات'],
+                  ['channellists', 'ملفات القنوات'],
+                  ['import', 'الاستيراد'],
+                  ['firmware', 'السوفتات'],
+                  ['biss', 'شفرات BISS'],
+                ] as const
+              ).map(([key, label]) => (
+                <div key={key}>
+                  <label className="block text-xs text-[var(--sat-text-muted)] mb-1">{label}</label>
+                  <input
+                    type="text"
+                    maxLength={24}
+                    value={draft.navLabels[key]}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        navLabels: { ...draft.navLabels, [key]: e.target.value },
+                      })
+                    }
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* CONTACT & CUSTOM LINKS TAB */}
+      {subTab === 'links' && (
+        <div className="sat-card rounded-2xl p-4 sm:p-5 space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold mb-1">واتساب (رقم هاتف أو رابط wa.me)</label>
+              <input
+                type="text"
+                dir="ltr"
+                value={draft.whatsappLink}
+                onChange={(e) => setDraft({ ...draft, whatsappLink: e.target.value })}
+                placeholder="01012345678 أو https://wa.me/2010..."
+                className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+              />
+              {draft.whatsappLink && (
+                <p className={`text-xs mt-1 ${waPreview ? 'text-emerald-600' : 'text-red-500'}`}>
+                  {waPreview ? `الرابط الجاهز: ${waPreview}` : 'صيغة غير واضحة — أدخل رقماً أو رابطاً صحيحاً'}
+                </p>
+              )}
+            </div>
+            <div>
+              <label className="block text-xs font-bold mb-1">تليجرام (يوزر @ أو رابط t.me)</label>
+              <input
+                type="text"
+                dir="ltr"
+                value={draft.telegramLink}
+                onChange={(e) => setDraft({ ...draft, telegramLink: e.target.value })}
+                placeholder="@username أو t.me/channel"
+                className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+              />
+              {draft.telegramLink && (
+                <p className={`text-xs mt-1 ${tgPreview ? 'text-emerald-600' : 'text-red-500'}`}>
+                  {tgPreview ? `الرابط الجاهز: ${tgPreview}` : 'صيغة غير واضحة — أدخل يوزر أو رابط تليجرام'}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-[var(--sat-border)] space-y-3">
+            <h4 className="text-sm font-bold">روابط مخصصة إضافية</h4>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={newLinkTitle}
+                onChange={(e) => setNewLinkTitle(e.target.value)}
+                placeholder="عنوان الرابط"
+                className="flex-1 min-h-[40px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+              />
+              <input
+                type="text"
+                dir="ltr"
+                value={newLinkUrl}
+                onChange={(e) => setNewLinkUrl(e.target.value)}
+                placeholder="https://..."
+                className="flex-1 min-h-[40px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const safe = normalizeSafeUrl(newLinkUrl);
+                  if (!newLinkTitle.trim() || !safe) {
+                    onToast('أدخل عنواناً ورابطاً يبدأ بـ https:// أو http://', 'error');
+                    return;
+                  }
+                  setDraft({
+                    ...draft,
+                    customLinks: [
+                      ...draft.customLinks,
+                      { id: makeId('lnk'), title: newLinkTitle.trim(), url: safe },
+                    ].slice(0, 12),
+                  });
+                  setNewLinkTitle('');
+                  setNewLinkUrl('');
+                }}
+                className="min-h-[40px] px-4 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center justify-center gap-1"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة</span>
+              </button>
+            </div>
+            {draft.customLinks.length > 0 && (
+              <div className="space-y-2">
+                {draft.customLinks.map((lnk) => (
+                  <div key={lnk.id} className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-[var(--sat-surface-muted)]">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold truncate">{lnk.title}</p>
+                      <p dir="ltr" className="text-xs text-[var(--sat-text-muted)] truncate text-right">{lnk.url}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          customLinks: draft.customLinks.filter((x) => x.id !== lnk.id),
+                        })
+                      }
+                      className="p-2 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50"
+                      aria-label="حذف الرابط"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
