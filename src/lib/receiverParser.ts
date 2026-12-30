@@ -188,6 +188,8 @@ function cleanDecodedText(raw: string): string {
     .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
     .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
     .replace(/\uFFFD/g, '')
+    // Remove decorative/filler tatweel (including presentation/kashida variants) WITHOUT inserting spaces
+    .replace(/[\u0640\uFE73]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -198,78 +200,85 @@ function cleanDecodedText(raw: string): string {
  */
 export function scoreChannelName(raw: string): number {
   const s = cleanDecodedText(raw);
-  if (s.length < 2 || s.length > 36) return -100;
+  if (s.length < 2 || s.length > 48) return -100;
 
   // Reject archive/file/system names immediately
   if (/dump_all|\.(bin|rar|zip|abs|db|sdx|udf|xml|tar|gz|7z|exe|dll|so|cfg|ini|img|rom)\b/i.test(s)) return -100;
-  if (/[/\\<>|;=`~$^{}§¤±×÷¿¡•·¨°«»]/.test(s)) return -100;
-  if (/^[\d\s\-_+.:#*'"]+$/.test(s)) return -100;
+  if (/[\\<>;=`~$^{}§¤±×÷¿¡]/.test(s)) return -100;
+  if (/^[\d\u0660-\u0669\s\-_+.:#*'"|/()]+$/.test(s)) return -100;
 
   // Reject non-Arabic / non-Latin junk scripts (Hebrew, Cyrillic, Greek, CJK, Thai, etc.)
   if (/[\u0370-\u05FF\u0900-\u0EFF\u1000-\u1FFF\u2100-\u2FFF\u3000-\u9FFF\uAC00-\uD7AF]/.test(s)) {
     return -100;
   }
 
-  // Reject excessive weird punctuation (allow legitimate dots, hyphens, plus, &, and spaces like "المجد . قران" or "بBن . عثيمين")
-  const weirdPunct = (s.match(/[!@#$%^*()[\]?"',`_\\:;]/g) || []).length;
+  // Reject classic ISO-8859-6 <-> Windows-1256 mojibake letters (e.g. "àààà", "â", "ç", "è", "é", "ê")
+  if (/[àâçèéêëîïôùûüÀÂÇÈÉÊËÎÏÔÙÛÜ]/.test(s)) {
+    return -100;
+  }
+
+  // Strip repeated decorative bars/dots/hyphens/tatweel only for scoring
+  const strippedDecor = s.replace(/[|\-._*•·\u0640]{2,}/g, ' ').replace(/\u0640/g, '').replace(/\s+/g, ' ').trim();
+  if (strippedDecor.length < 2) return -100;
+
+  // Reject excessive weird punctuation (allow legitimate dots, hyphens, plus, &, |, /, parentheses, and spaces)
+  const weirdPunct = (strippedDecor.match(/[!@#$%^*[\]?"',`_\\;]/g) || []).length;
   if (weirdPunct >= 3) return -100;
-  if (weirdPunct === 1 && !/[!&'+-]/.test(s)) return -100;
+  if (weirdPunct === 1 && !/[!&'+-]/.test(strippedDecor)) return -100;
 
-  // Reject leading/trailing garbage punctuation (allow leading/trailing dot only inside valid Arabic words)
-  if (/^['"` ,:;!@#$%^*()\-_+]/.test(s) || /['"`,:;_]$/.test(s)) return -100;
+  // Reject leading/trailing garbage punctuation
+  if (/^['"` ,;!@#$%^*+]|['"`,;_]$/.test(strippedDecor)) return -100;
 
-  const arabicLetters = (s.match(/[\u0621-\u064A\u0671]/g) || []).length;
-  const arabicDiacritics = (s.match(/[\u064B-\u0652]/g) || []).length;
-  const latinLetters = (s.match(/[A-Za-z]/g) || []).length;
-  const digits = (s.match(/[0-9]/g) || []).length;
-  const spaces = (s.match(/ /g) || []).length;
-  const allowedSymbols = (s.match(/[.\-+&]/g) || []).length;
+  const arabicLetters = (strippedDecor.match(/[\u0621-\u064A\u0671\u067E\u0686\u0698\u06AF]/g) || []).length;
+  const arabicDiacritics = (strippedDecor.match(/[\u064B-\u0652]/g) || []).length;
+  const latinLetters = (strippedDecor.match(/[A-Za-z]/g) || []).length;
+  const digits = (strippedDecor.match(/[0-9\u0660-\u0669]/g) || []).length;
+  const spaces = (strippedDecor.match(/ /g) || []).length;
+  const allowedSymbols = (strippedDecor.match(/[.\-+&|/():_]/g) || []).length;
   const validTotal = arabicLetters + latinLetters + digits + spaces + allowedSymbols;
 
-  if (validTotal < s.length - 1) return -100;
+  if (validTotal < strippedDecor.length - 1) return -100;
   if (arabicDiacritics >= 2 && arabicLetters <= 4) return -100;
   if (arabicLetters + latinLetters < 2) return -100;
 
-  // Allow legitimate mixed Arabic+Latin short tokens like "بBن", "قرآنHD", "دراماTV" while rejecting random noise
-  const tokens = s.split(' ').filter(Boolean);
+  // Allow legitimate mixed Arabic+Latin short tokens like "بBن", "قرآنHD", "MBC1مصر", "ONدراما"
+  const tokens = strippedDecor.split(' ').filter(Boolean);
   for (const tok of tokens) {
     const tAr = (tok.match(/[\u0621-\u064A]/g) || []).length;
     const tLat = (tok.match(/[A-Za-z]/g) || []).length;
     if (tAr > 0 && tLat > 0) {
       const stripped = tok.replace(/(FHD|UHD|4K|HD|SD|TV)$/i, '');
       if (/[\u0621-\u064A]/.test(stripped) && /[A-Za-z]/.test(stripped)) {
-        // Keep short valid mixed labels & known TV prefixes attached to Arabic names (e.g. "MBC1مصر", "ONدراما", "بBن")
         const hasKnownPrefix = /^(MBC|DMC|CBC|ON|ART|OSN|BBC|FOX|SKY|SSC|NRT|LBC|MTV|B4U|ZEE|TEN|ROT|NILE|MIX)\d*/i.test(stripped);
         if (!hasKnownPrefix && (arabicLetters < 3 || tLat > 3)) {
           return -100;
         }
       }
     }
-    // Reject mixed-case gibberish Latin tokens like "KpuTC3wZm" or "bYfQ"
     if (tLat >= 4) {
       const transitions = (tok.match(/[a-z][A-Z]|[A-Z][a-z][A-Z]/g) || []).length;
       const upper = tok.toUpperCase();
       if (transitions >= 2 && !KNOWN_TV_TOKENS.has(upper)) return -100;
     }
-    // Reject 3+ consonant-heavy random Latin strings with digits scattered inside
     if (/[a-zA-Z]\d[a-zA-Z]/.test(tok) && !/^(B4U|F24|M6|3D)$/i.test(tok)) return -100;
   }
 
   let score = 0;
 
   if (arabicLetters >= 2) {
-    score += 24 + Math.min(arabicLetters, 14) * 2;
-    // Penalize only extreme rare-letter noise (so real names like "الشارقة", "الرحمة", "الفتح", "عثيمين" pass easily)
-    const rareChars = (s.match(/[ظضذغثخ]/g) || []).length;
-    if (rareChars >= 4 && rareChars >= arabicLetters * 0.75) return -100;
-    if (/(.)\1\1\1/.test(s)) return -100;
+    score += 28 + Math.min(arabicLetters, 16) * 2;
+    const rareChars = (strippedDecor.match(/[ظضذغثخ]/g) || []).length;
+    if (rareChars >= 5 && rareChars >= arabicLetters * 0.85) return -100;
+    // Only reject 5+ repeated Arabic/Latin letters (never decorative bars already stripped!)
+    if (/([\u0621-\u064AA-Za-z])\1\1\1\1/.test(strippedDecor)) return -100;
     // Real Arabic channel words bonus
-    if (/(قناة|قرآن|قران|سنه|سنة|مصر|العربية|الجزيرة|دراما|أفلام|افلام|سينما|سيما|أطفال|اطفال|رياضة|الرياضية|أخبار|اخبار|النهار|الحياة|المجد|السنة|السعودية|دبي|أبوظبي|كوميدي|مباشر|زمان|النيل|القاهرة|صدى|البلد|المحور|الرحمة|اقرأ|الرسالة|الناس|سبيستون|طيور|كراميش|روتانا|ميلودي|الأهلي|الزمالك|الكاس|فتافيت|سميرة|مزيكا|وناسة|شعبيات|مولد|الحدث|الغد|الشرق|الشارقة|افريقيا|قطر|حق|عثيمين|النبوى|النبوي|الإرث|الارث)/.test(s)) {
-      score += 40;
+    if (/(قناة|قرآن|قران|سنه|سنة|مصر|العربية|الجزيرة|دراما|أفلام|افلام|سينما|سيما|أطفال|اطفال|رياضة|الرياضية|أخبار|اخبار|النهار|الحياة|المجد|السنة|السعودية|دبي|أبوظبي|كوميدي|مباشر|زمان|النيل|القاهرة|صدى|البلد|المحور|الرحمة|اقرأ|اقرا|الرسالة|الناس|سبيستون|طيور|كراميش|روتانا|ميلودي|الأهلي|الاهلي|الزمالك|الكاس|فتافيت|سميرة|مزيكا|وناسة|شعبيات|مولد|الحدث|الغد|الشرق|الشارقة|افريقيا|قطر|حق|عثيمين|النبوى|النبوي|الإرث|الارث|اون|تايم|سبورت|مسلسلات|اكشن|موفيز|كلاسيك|حكايات|بوليود|هوليوود|الوطن|نور|صفا|وصال|هدى|ندى|مكة|المدينة|شمس|فجر|سما|ماجد|بطوط|ميكي|كرتون|ناشيونال|وثائقي|طبخ|سفرة|مكس|بلاس|اخبار|اليوم)/.test(strippedDecor)) {
+      score += 42;
     }
-    // Common Arabic prefix "ال"
-    if (/\bال[\u0621-\u064A]{2,}/.test(s)) score += 14;
-    if (arabicLetters === 2 && latinLetters === 0 && !/(حق|ال|هو|دي|ون|ام|مي|غد|نور)/.test(s)) return -100;
+    if (/\bال[\u0621-\u064A]{2,}/.test(strippedDecor)) score += 16;
+    if (arabicLetters === 2 && latinLetters === 0 && !/(حق|ال|هو|دي|ون|ام|مي|غد|بي|سي|او|ار|كي|جي|تي|اس|ان|اي|صف|نور|صا|حا|نا|ما|دا|را|سا|فا|لا|ها)/.test(strippedDecor)) {
+      return -100;
+    }
   } else if (latinLetters >= 3) {
     score += 10 + Math.min(latinLetters, 12);
     const upperTokens = tokens.map((t) => t.toUpperCase().replace(/[^A-Z0-9]/g, ''));
@@ -446,13 +455,14 @@ function autoPickEncoding(bytes: Uint8Array, textHint?: string): Exclude<Encodin
     'utf-8',
     'iso-8859-6',
     'utf-16le',
+    'utf-16be',
   ];
 
-  // For text files, verify UTF-8 validity first
+  // For text files, verify UTF-8 validity first — but still check Arabic density
   if (!isProbablyBinary(bytes) || textHint) {
     try {
       const strict = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      if (/[\u0600-\u06FF]/.test(strict) || strict.length > 0) return 'utf-8';
+      if (/[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFC]/.test(strict) || strict.length > 0) return 'utf-8';
     } catch {
       // Not valid UTF-8 -> fall through to Arabic codepages
     }
@@ -464,10 +474,12 @@ function autoPickEncoding(bytes: Uint8Array, textHint?: string): Exclude<Encodin
   for (const enc of candidates) {
     const sample = bytes.length > 65536 ? bytes.subarray(0, 65536) : bytes;
     const text = decodeBytes(sample, enc);
-    const ar = (text.match(/[\u0621-\u064A]{2,}/g) || []).length;
+    const ar = (text.match(/[\u0621-\u064A\uFB50-\uFDFF\uFE70-\uFEFC]{2,}/g) || []).length;
+    const alHits = (text.match(/ال[\u0621-\u064A]{2,}/g) || []).length;
     const repl = (text.match(/\uFFFD/g) || []).length;
     const junk = (text.match(/[\u0370-\u05FF]/g) || []).length;
-    const sc = ar * 4 - repl * 3 - junk * 5;
+    const mojibake = (text.match(/[àâçèéêëîïôùûüÀÂÇÈÉÊËÎÏÔÙÛÜ]/g) || []).length;
+    const sc = ar * 4 + alHits * 10 - repl * 3 - junk * 5 - mojibake * 8;
     if (sc > bestScore) {
       bestScore = sc;
       best = enc;
@@ -691,14 +703,22 @@ function parseXmlFile(text: string, providerName: string): { satellites: Satelli
 
       const tpId = el.getAttribute('tp_id') || el.getAttribute('tpId') || '';
       const tp = tpById.get(tpId);
+      const parentSatEl = el.closest('sat, satellite, Sat, Satellite');
       const satRef =
         el.getAttribute('sat_id') ||
         el.getAttribute('satId') ||
         el.getAttribute('satellite') ||
         el.querySelector('sat, satellite')?.textContent ||
         tp?.satId ||
+        parentSatEl?.getAttribute('id') ||
+        parentSatEl?.getAttribute('idx') ||
+        parentSatEl?.getAttribute('index') ||
+        parentSatEl?.getAttribute('name') ||
+        parentSatEl?.querySelector('name, Name')?.textContent ||
         '';
-      const sat = (satRef && satById.get(satRef)) || getOrCreateSatellite(satellites, satByName, satRef || 'Nilesat 7°W');
+      const sat =
+        (satRef && (satById.get(satRef) || satByName.get(satRef.trim().toLowerCase()))) ||
+        getOrCreateSatellite(satellites, satByName, satRef || 'Nilesat 7°W');
 
       const rawFreq = Number(el.getAttribute('freq') || el.getAttribute('frequency') || el.querySelector('freq, frequency')?.textContent || tp?.freq || 11000);
       const freq = rawFreq > 100000 ? Math.round(rawFreq / 1000) : Math.round(rawFreq) || 11000;
@@ -794,16 +814,26 @@ function parseJsonOrCsvOrM3u(text: string, ext: string, providerName: string): {
       const parsed = JSON.parse(trimmed);
       const list = Array.isArray(parsed) ? parsed : parsed?.channels || parsed?.items || [];
       if (Array.isArray(list) && list.length > 0) {
+        const jsonSatById = new Map<string, Satellite>();
         if (Array.isArray(parsed?.satellites)) {
-          for (const s of parsed.satellites) {
-            if (s?.name) getOrCreateSatellite(satellites, satByName, String(s.name), String(s.position || ''));
+          for (let si = 0; si < parsed.satellites.length; si++) {
+            const s = parsed.satellites[si];
+            if (s?.name) {
+              const created = getOrCreateSatellite(satellites, satByName, String(s.name), String(s.position || ''));
+              if (s.id !== undefined) jsonSatById.set(String(s.id), created);
+              if (s.idx !== undefined) jsonSatById.set(String(s.idx), created);
+              jsonSatById.set(String(si), created);
+            }
           }
         }
         let order = 1;
         for (const item of list) {
           const name = cleanDecodedText(String(item?.name || item?.title || ''));
           if (!name || isLikelySatelliteOnlyName(name)) continue;
-          const sat = getOrCreateSatellite(satellites, satByName, String(item?.satelliteName || item?.satellite || 'Nilesat 7°W'));
+          const refSatId = item?.satelliteId ?? item?.satId ?? item?.sat_id ?? item?.satellite_id;
+          const sat =
+            (refSatId !== undefined && jsonSatById.get(String(refSatId))) ||
+            getOrCreateSatellite(satellites, satByName, String(item?.satelliteName || item?.satellite || 'Nilesat 7°W'));
           channels.push({
             id: makeId('ch'),
             order: order++,
@@ -872,7 +902,7 @@ function parseJsonOrCsvOrM3u(text: string, ext: string, providerName: string): {
       const freqIdx = header.findIndex((h) => /freq|تردد/.test(h));
       const srIdx = header.findIndex((h) => /sr|symbol|ترميز/.test(h));
       const polIdx = header.findIndex((h) => /pol|استقطاب/.test(h));
-      const satIdx = header.findIndex((h) => /sat|قمر/.test(h));
+      const satIdx = header.findIndex((h) => /sat|قمر|group|bouquet|باقة/.test(h));
       const startRow = nameIdx >= 0 ? 1 : 0;
       let order = 1;
       for (let i = startRow; i < lines.length; i++) {
@@ -951,6 +981,15 @@ interface BinaryCandidate {
   isArabic: boolean;
 }
 
+function isArabicOrBasicHighByte(hi: number): boolean {
+  // Basic Latin/Latin-1 (0x00), Arabic block (0x06), Arabic Presentation Forms A/B (0xFB-0xFE)
+  return hi === 0x00 || hi === 0x06 || (hi >= 0xfb && hi <= 0xfe);
+}
+
+function isArabicHighByte(hi: number): boolean {
+  return hi === 0x06 || (hi >= 0xfb && hi <= 0xfe);
+}
+
 function readNullTerminatedSlot(
   bytes: Uint8Array,
   offset: number,
@@ -966,12 +1005,78 @@ function readNullTerminatedSlot(
     }
     return cleanDecodedText(decodeBytes(bytes.subarray(offset, realEnd), encoding));
   }
-  let realEnd = offset;
-  for (let i = offset; i < end; i++) {
+  // Handle leading DVB character-table selector byte (EN 300 468)
+  let start = offset;
+  let effectiveEnc: Exclude<EncodingOption, 'auto'> = encoding;
+  if (start < end) {
+    const lead = bytes[start];
+    if (lead === 0x10 && start + 2 < end && bytes[start + 1] === 0x00) {
+      if (bytes[start + 2] === 0x06) effectiveEnc = 'iso-8859-6';
+      start += 3;
+    } else if (lead === 0x06) {
+      // ISO-8859-6 Arabic DVB selector — NEVER substitute windows-1256 (bytes 0xE0-0xEA map completely differently!)
+      effectiveEnc = 'iso-8859-6';
+      start += 1;
+    } else if (lead === 0x15) {
+      effectiveEnc = 'utf-8';
+      start += 1;
+    } else if (lead === 0x11) {
+      // UTF-16BE DVB selector
+      start += 1;
+      let realEnd = start;
+      for (let i = start; i + 1 < end; i += 2) {
+        if (bytes[i] === 0 && bytes[i + 1] === 0) break;
+        realEnd = i + 2;
+      }
+      return cleanDecodedText(decodeBytes(bytes.subarray(start, realEnd), 'utf-16be'));
+    } else if (lead > 0 && lead < 0x20 && lead !== 0x09) {
+      start += 1;
+    }
+  }
+  let realEnd = start;
+  for (let i = start; i < end; i++) {
     if (bytes[i] === 0 || bytes[i] === 0xff) break;
     realEnd = i + 1;
   }
-  return cleanDecodedText(decodeBytes(bytes.subarray(offset, realEnd), encoding));
+  const slice = bytes.subarray(start, realEnd);
+  // Per-slot auto-detection when a windows-1256 scan hits real ISO-8859-6 Arabic bytes (0xE0 tatweel fill or 0xC7 0xE4 "ال" + 0xE2/E7/E8/E9/EA)
+  if (effectiveEnc === 'windows-1256' && slice.length >= 3) {
+    let e0Count = 0;
+    let isoMarkers = 0;
+    let hasIsoAl = false;
+    let hasWinAl = false;
+    for (let i = 0; i < slice.length; i++) {
+      const b = slice[i];
+      if (b === 0xe0) e0Count++;
+      if (b === 0xe2 || b === 0xe7 || b === 0xe8 || b === 0xe9 || b === 0xea) isoMarkers++;
+      if (i + 1 < slice.length && b === 0xc7 && slice[i + 1] === 0xe4) hasIsoAl = true;
+      if (i + 1 < slice.length && b === 0xc7 && slice[i + 1] === 0xe1) hasWinAl = true;
+    }
+    if (e0Count >= 2 || (hasIsoAl && !hasWinAl) || (e0Count >= 1 && isoMarkers >= 1)) {
+      effectiveEnc = 'iso-8859-6';
+    }
+  }
+  // Receivers frequently pad fixed-width Arabic slots with leading/trailing tatweel (0xE0 in ISO-8859-6, 0xDC in Windows-1256) or spaces
+  if (effectiveEnc === 'iso-8859-6' || effectiveEnc === 'windows-1256') {
+    const tatweelByte = effectiveEnc === 'iso-8859-6' ? 0xe0 : 0xdc;
+    let trimmedStart = 0;
+    let trimmedEnd = slice.length;
+    while (
+      trimmedStart < trimmedEnd &&
+      (slice[trimmedStart] === tatweelByte || slice[trimmedStart] === 0x20 || slice[trimmedStart] === 0xe0 || slice[trimmedStart] === 0xdc)
+    ) {
+      if (slice[trimmedStart] === 0xe0 && effectiveEnc === 'windows-1256') break;
+      trimmedStart++;
+    }
+    while (
+      trimmedEnd > trimmedStart &&
+      (slice[trimmedEnd - 1] === tatweelByte || slice[trimmedEnd - 1] === 0x20 || (effectiveEnc === 'iso-8859-6' && slice[trimmedEnd - 1] === 0xe0))
+    ) {
+      trimmedEnd--;
+    }
+    return cleanDecodedText(decodeBytes(slice.subarray(trimmedStart, trimmedEnd), effectiveEnc));
+  }
+  return cleanDecodedText(decodeBytes(slice, effectiveEnc));
 }
 
 function isValidSatFreqMhz(val: number): boolean {
@@ -1054,11 +1159,12 @@ function scanBinarySatellites(
   bytes: Uint8Array,
   primaryEncoding: Exclude<EncodingOption, 'auto'>
 ): Array<{ name: string; position: string; byteOffset: number }> {
-  const scanLimit = Math.min(bytes.length, 16 * 1024 * 1024);
+  const scanLimit = Math.min(bytes.length, 24 * 1024 * 1024);
   const encodingsToScan: Array<Exclude<EncodingOption, 'auto'>> = [
     primaryEncoding,
     ...(primaryEncoding === 'windows-1256' ? [] : (['windows-1256'] as const)),
     ...(primaryEncoding === 'utf-16le' ? [] : (['utf-16le'] as const)),
+    ...(primaryEncoding === 'utf-16be' ? [] : (['utf-16be'] as const)),
   ];
 
   const found: Array<{ name: string; position: string; byteOffset: number }> = [];
@@ -1071,14 +1177,24 @@ function scanBinarySatellites(
 
     for (let i = 0; i < scanLimit - 6; i += step) {
       if (isUtf16) {
-        const lo = bytes[i];
-        const hi = bytes[i + 1];
-        if ((lo === 0 && hi === 0) || (hi !== 0x00 && hi !== 0x06)) continue;
-        if (i >= 2 && (bytes[i - 1] === 0x00 || bytes[i - 1] === 0x06) && bytes[i - 2] >= 0x20) continue;
+        const isBe = enc === 'utf-16be';
+        const hi = isBe ? bytes[i] : bytes[i + 1];
+        const lo = isBe ? bytes[i + 1] : bytes[i];
+        if ((lo === 0 && hi === 0) || !isArabicOrBasicHighByte(hi)) continue;
+        if (i >= 2) {
+          const pHi = isBe ? bytes[i - 2] : bytes[i - 1];
+          const pLo = isBe ? bytes[i - 1] : bytes[i - 2];
+          // Never skip an Arabic satellite name preceded by a 0x00xx numeric metadata field
+          if (isArabicHighByte(hi)) {
+            if (isArabicHighByte(pHi)) continue;
+          } else if (isArabicOrBasicHighByte(pHi) && (pHi !== 0x00 || pLo >= 0x20)) {
+            continue;
+          }
+        }
       } else {
         const b0 = bytes[i];
         if (b0 === 0 || b0 === 0xff || b0 < 0x20) continue;
-        if (i > 0 && bytes[i - 1] !== 0 && bytes[i - 1] !== 0xff && bytes[i - 1] >= 0x20) continue;
+        if (i > 0 && bytes[i - 1] !== 0 && bytes[i - 1] !== 0xff && bytes[i - 1] >= 0x20 && bytes[i - 1] !== 0x20) continue;
       }
 
       const raw = readNullTerminatedSlot(bytes, i, maxLen, enc);
@@ -1099,16 +1215,50 @@ function scanBinarySatellites(
 
       seenKeys.add(dedupeKey);
       found.push({ name: displayName, position: pos, byteOffset: i });
-      if (found.length >= 120) return found;
+      if (found.length >= 120) break;
     }
 
     // If the primary encoding already uncovered a full satellite table (>= 10), keep it clean
     if (enc === primaryEncoding && found.length >= 10) {
       break;
     }
+    if (found.length >= 120) break;
   }
 
-  return found.sort((a, b) => a.byteOffset - b.byteOffset);
+  found.sort((a, b) => a.byteOffset - b.byteOffset);
+
+  // Prefer the dominant contiguous fixed-stride satellite header table when >= 4 satellites share an exact stride
+  // so table indices 0..N-1 match receiver satIndex values cleanly without noise entries breaking alignment!
+  if (found.length >= 6) {
+    const satStrideCounts = new Map<number, number>();
+    for (let i = 0; i < found.length; i++) {
+      for (let j = i + 1; j < Math.min(found.length, i + 6); j++) {
+        const d = found[j].byteOffset - found[i].byteOffset;
+        if (d >= 12 && d <= 256) {
+          satStrideCounts.set(d, (satStrideCounts.get(d) || 0) + 1);
+        }
+      }
+    }
+    let bestSatGroup: Array<{ name: string; position: string; byteOffset: number }> = [];
+    for (const [d, cnt] of satStrideCounts.entries()) {
+      if (cnt < 3) continue;
+      const byPhase = new Map<number, Array<{ name: string; position: string; byteOffset: number }>>();
+      for (const s of found) {
+        const ph = s.byteOffset % d;
+        const arr = byPhase.get(ph) ?? [];
+        arr.push(s);
+        byPhase.set(ph, arr);
+      }
+      for (const arr of byPhase.values()) {
+        if (arr.length > bestSatGroup.length) bestSatGroup = arr;
+      }
+    }
+    if (bestSatGroup.length >= 4 && bestSatGroup.length >= found.length * 0.45) {
+      return bestSatGroup.sort((a, b) => a.byteOffset - b.byteOffset);
+    }
+  }
+
+  return found;
 }
 
 function scanAlignedBinaryTables(
@@ -1125,29 +1275,50 @@ function scanAlignedBinaryTables(
   avgScore: number;
 } | null {
   const isUtf16 = encoding === 'utf-16le' || encoding === 'utf-16be';
+  const isUtf16Be = encoding === 'utf-16be';
   const step = isUtf16 ? 2 : 1;
-  const maxNameLen = isUtf16 ? 56 : 36;
+  // Support long Arabic & English names without truncating (Sunplus/GX/Daki/ALi/Enigma2)
+  const maxNameLen = isUtf16 ? 128 : 64;
   const minRun = 5;
 
-  // Step 1: Collect high-confidence string runs across the file (cap scan at 12MB)
-  const scanLimit = Math.min(bytes.length, 12 * 1024 * 1024);
+  // Step 1: Collect high-confidence string runs across the file (cap scan at 24MB)
+  const scanLimit = Math.min(bytes.length, 24 * 1024 * 1024);
   const candidates: BinaryCandidate[] = [];
 
   for (let i = 0; i < scanLimit - 4; i += step) {
     if (isUtf16) {
-      const b0 = bytes[i];
-      const b1 = bytes[i + 1];
-      if (b0 === 0 && b1 === 0) continue;
-      if (b1 !== 0x00 && b1 !== 0x06) continue;
-      if (b1 === 0x00 && b0 < 0x20) continue;
-      if (i >= 2 && (bytes[i - 1] === 0x00 || bytes[i - 1] === 0x06) && bytes[i - 2] >= 0x20) continue;
+      const hi = isUtf16Be ? bytes[i] : bytes[i + 1];
+      const lo = isUtf16Be ? bytes[i + 1] : bytes[i];
+      if (lo === 0 && hi === 0) continue;
+      if (!isArabicOrBasicHighByte(hi)) continue;
+      if (hi === 0x00 && lo <= 0x20) continue;
+      if (i >= 2) {
+        const pHi = isUtf16Be ? bytes[i - 2] : bytes[i - 1];
+        const pLo = isUtf16Be ? bytes[i - 1] : bytes[i - 2];
+        // Critical fix: NEVER skip an Arabic UTF-16 channel name just because the previous uint16 metadata field had pHi===0x00!
+        if (isArabicHighByte(hi)) {
+          if (isArabicHighByte(pHi)) continue;
+        } else if (isArabicOrBasicHighByte(pHi) && (pHi !== 0x00 || pLo > 0x20)) {
+          continue;
+        }
+      }
     } else {
       const b0 = bytes[i];
-      if (b0 === 0 || b0 === 0xff || b0 < 0x20 || b0 === 0x20) continue;
-      // Allow starting after null, 0xFF, control/DVB prefix byte (<0x20), OR space padding (0x20)
+      const isTatweelPad =
+        (encoding === 'iso-8859-6' && b0 === 0xe0) ||
+        (encoding === 'windows-1256' && (b0 === 0xdc || b0 === 0xe0));
+      if (b0 === 0 || b0 === 0xff || b0 === 0x20 || isTatweelPad) continue;
+      // Allow starting directly on DVB selector byte (0x05/0x06/0x10/0x11/0x15) when preceded by null/0xFF
+      const isDvbLead = b0 === 0x05 || b0 === 0x06 || b0 === 0x10 || b0 === 0x11 || b0 === 0x15;
+      if (b0 < 0x20 && !isDvbLead) continue;
       if (i > 0) {
         const prev = bytes[i - 1];
-        if (prev !== 0 && prev !== 0xff && prev >= 0x20 && prev !== 0x20) continue;
+        // Allow leading space (0x20) or Arabic tatweel filler (0xE0 in ISO-8859-6 / 0xDC in Windows-1256)
+        const isPrevTatweel =
+          (encoding === 'iso-8859-6' && prev === 0xe0) ||
+          (encoding === 'windows-1256' && (prev === 0xdc || prev === 0xe0));
+        const isAllowedPad = prev === 0 || prev === 0xff || prev < 0x20 || prev === 0x20 || isPrevTatweel;
+        if (!isAllowedPad) continue;
       }
     }
 
@@ -1155,7 +1326,7 @@ function scanAlignedBinaryTables(
     if (name.length < 2) continue;
 
     const sc = scoreChannelName(name);
-    if (sc >= 16) {
+    if (sc >= 14) {
       const isArabic = /[\u0621-\u064A]{2,}/.test(name);
       candidates.push({ offset: i, name, score: sc, length: name.length, isArabic });
     }
@@ -1163,26 +1334,42 @@ function scanAlignedBinaryTables(
 
   if (candidates.length < minRun) return null;
 
-  // Step 2: Detect dominant repeating record stride on channel candidates (excluding satellite table rows!)
+  // Step 2: Detect dominant repeating record stride (TRACKING ARABIC STRIDES SEPARATELY so English never crowds out Arabic!)
   const channelCandidates = candidates.filter((c) => !isLikelySatelliteOnlyName(c.name));
   const stridePool = channelCandidates.length >= minRun ? channelCandidates : candidates;
+  const arabicPool = stridePool.filter((c) => c.isArabic);
 
-  const strideCounts = new Map<number, number>();
-  for (let i = 0; i < stridePool.length; i++) {
-    const o1 = stridePool[i].offset;
-    for (let j = i + 1; j < Math.min(stridePool.length, i + 8); j++) {
-      const d = stridePool[j].offset - o1;
-      if (d >= 16 && d <= 256) {
-        strideCounts.set(d, (strideCounts.get(d) || 0) + 1);
+  const countStrides = (pool: BinaryCandidate[]): Map<number, number> => {
+    const map = new Map<number, number>();
+    for (let i = 0; i < pool.length; i++) {
+      const o1 = pool[i].offset;
+      for (let j = i + 1; j < Math.min(pool.length, i + 12); j++) {
+        const d = pool[j].offset - o1;
+        if (d >= 16 && d <= 512) {
+          map.set(d, (map.get(d) || 0) + 1);
+        }
       }
     }
-  }
+    return map;
+  };
 
-  // Evaluate top candidate strides by their best alignment phase score (strongly preferring Arabic channel tables)
-  const topStrides = Array.from(strideCounts.entries())
+  const strideCounts = countStrides(stridePool);
+  const arabicStrideCounts = arabicPool.length >= minRun ? countStrides(arabicPool) : new Map<number, number>();
+
+  const mergedStrideSet = new Set<number>();
+  for (const [d] of Array.from(arabicStrideCounts.entries())
     .filter(([, cnt]) => cnt >= minRun)
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 12);
+    .slice(0, 10)) {
+    mergedStrideSet.add(d);
+  }
+  for (const [d] of Array.from(strideCounts.entries())
+    .filter(([, cnt]) => cnt >= minRun)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12)) {
+    mergedStrideSet.add(d);
+  }
+  const topStrides: Array<[number, number]> = Array.from(mergedStrideSet).map((d) => [d, strideCounts.get(d) || 0]);
 
   let bestStride = 0;
   let selected: BinaryCandidate[] = [];
@@ -1219,6 +1406,34 @@ function scanAlignedBinaryTables(
   }
 
   if (selected.length < 3) return null;
+
+  // Second pass: if a true fixed stride was found, recover any shorter aligned names (e.g. ON, CN, RT, DW, 2-letter Arabic)
+  // that sat on the exact same phase so NO real channel is skipped and original order stays intact!
+  if (bestStride >= 16 && selected.length >= minRun) {
+    const phase = selected[0].offset % bestStride;
+    const minOff = selected[0].offset;
+    const maxOff = selected[selected.length - 1].offset;
+    const existingOffsets = new Set(selected.map((c) => c.offset));
+    // Walk 3 slots before first and 3 slots after last, plus fill any gaps inside the exact aligned table
+    const scanStart = Math.max(0, minOff - bestStride * 3);
+    const scanEnd = Math.min(bytes.length - 4, maxOff + bestStride * 3);
+    for (let off = scanStart; off <= scanEnd; off += bestStride) {
+      const alignedOff = off - (off % bestStride) + phase;
+      const pos = alignedOff < scanStart ? alignedOff + bestStride : alignedOff;
+      if (pos < 0 || pos >= bytes.length - 2 || existingOffsets.has(pos)) continue;
+      const alignedMaxLen = bestStride > 4 ? Math.min(maxNameLen, bestStride - 1) : maxNameLen;
+      const rawName = readNullTerminatedSlot(bytes, pos, alignedMaxLen, encoding);
+      if (rawName.length < 2) continue;
+      const sc = scoreChannelName(rawName);
+      const isArabic = /[\u0621-\u064A]{2,}/.test(rawName);
+      const isShortTv = /^[A-Z0-9]{2,5}(?:\s*(?:HD|SD|TV|4K))?$/i.test(rawName.trim()) && /[A-Z]{2}/i.test(rawName);
+      // Never bypass scoreChannelName for corrupted/mojibake strings (sc === -100)!
+      if (sc >= 11 || (isShortTv && sc >= 0)) {
+        selected.push({ offset: pos, name: rawName, score: sc, length: rawName.length, isArabic });
+        existingOffsets.add(pos);
+      }
+    }
+  }
 
   // Guarantee exact physical file order (strict ascending byte offset)
   selected.sort((a, b) => a.offset - b.offset);
@@ -1262,23 +1477,33 @@ function scanAlignedBinaryTables(
     );
     const nameSkipEnd = isUtf16 ? avgNameBytes * 2 : avgNameBytes;
 
-    // Also include candidate offsets just before the name (e.g. Sunplus/ALi store satIdx in header before name)
+    // Include candidate offsets before the name (Sunplus/ALi/GX store satIdx in header before name) AND after
     const testRels: number[] = [];
-    const backSpan = Math.min(bestStride - 4, 24);
+    const backSpan = Math.min(bestStride - 2, 64);
     for (let r = -backSpan; r < 0; r++) testRels.push(r);
     for (let r = nameSkipEnd; r < bestStride; r++) testRels.push(r);
 
+    // Sample EVENLY across the ENTIRE file so all 35+ satellites are represented (never just first 400!)
+    const maxSamples = 700;
+    const sample: BinaryCandidate[] = [];
+    if (selected.length <= maxSamples) {
+      sample.push(...selected);
+    } else {
+      const stepIdx = (selected.length - 1) / (maxSamples - 1);
+      for (let s = 0; s < maxSamples; s++) {
+        sample.push(selected[Math.round(s * stepIdx)]);
+      }
+    }
+
     let bestScore = -1;
-    const sample = selected.slice(0, Math.min(selected.length, 400));
 
     for (const width of [1, 2] as const) {
       for (const endian of width === 1 ? (['le'] as const) : (['le', 'be'] as const)) {
         for (const rel of testRels) {
           if (width === 2 && rel + 1 >= bestStride) continue;
           const vals: number[] = [];
-          let valid = 0;
-          let maxVal = -1;
-          let minVal = 999999;
+          let validZero = 0;
+          let validOne = 0;
 
           for (const ch of sample) {
             const idx = ch.offset + rel;
@@ -1290,23 +1515,22 @@ function scanAlignedBinaryTables(
                 ? bytes[idx] | (bytes[idx + 1] << 8)
                 : (bytes[idx] << 8) | bytes[idx + 1];
             vals.push(v);
-            if (v >= 0 && v <= satCount) {
-              valid++;
-              if (v > maxVal) maxVal = v;
-              if (v < minVal) minVal = v;
-            }
+            if (v >= 0 && v < satCount) validZero++;
+            if (v >= 1 && v <= satCount) validOne++;
           }
 
-          if (vals.length < 6 || valid / vals.length < 0.94) continue;
-          const distinctSet = new Set(vals.filter((v) => v >= 0 && v <= satCount));
+          if (vals.length < 6) continue;
+          const ratioZero = validZero / vals.length;
+          const ratioOne = validOne / vals.length;
+          const bestRatio = Math.max(ratioZero, ratioOne);
+          if (bestRatio < 0.88) continue;
+
+          const oneBased = ratioOne > ratioZero;
+          const inRangeVals = vals.filter((v) => (oneBased ? v >= 1 && v <= satCount : v >= 0 && v < satCount));
+          const distinctSet = new Set(inRangeVals);
           if (distinctSet.size < 2 || distinctSet.size > satCount) continue;
 
-          // Determine 0-based vs 1-based
-          const hasZero = distinctSet.has(0);
-          const oneBased = !hasZero && maxVal <= satCount && minVal >= 1;
-          if (hasZero && maxVal >= satCount) continue;
-
-          // Measure locality/run continuity (channels on the same satellite sit adjacent!)
+          // Measure locality/run continuity (channels on the same satellite sit adjacent, or interleaved user order)
           let sameAdj = 0;
           let nonDec = 0;
           for (let i = 1; i < vals.length; i++) {
@@ -1316,18 +1540,19 @@ function scanAlignedBinaryTables(
           const continuity = sameAdj / (vals.length - 1);
           const monotonicity = nonDec / (vals.length - 1);
 
-          // Avoid picking a constant counter (0,1,2,3...) or random noise
-          if (continuity < 0.35 && monotonicity < 0.85) continue;
+          // Allow interleaved user-ordered multi-satellite files when validity is high (>=93%)
+          const isPerfectMultiSat = bestRatio >= 0.93 && distinctSet.size <= satCount;
+          if (continuity < 0.12 && monotonicity < 0.72 && !isPerfectMultiSat) continue;
           // Pure strictly incrementing channel number (0,1,2,3...) has continuity === 0 and maxVal === vals.length-1
-          if (continuity < 0.05 && distinctSet.size >= vals.length * 0.8) continue;
+          if (continuity < 0.04 && distinctSet.size >= vals.length * 0.7) continue;
 
           const score =
-            distinctSet.size * 18 +
-            continuity * 120 +
-            monotonicity * 45 +
-            (valid / vals.length) * 60 +
+            distinctSet.size * 22 +
+            continuity * 115 +
+            monotonicity * 40 +
+            bestRatio * 70 +
             (width === 1 ? 8 : 10) +
-            (rel >= 0 ? 12 : 0);
+            (rel >= 0 ? 10 : 6);
 
           if (score > bestScore) {
             bestScore = score;
@@ -1570,36 +1795,76 @@ export function parseReceiverBytes(
   let usedEncoding: EncodingOption = chosenEncoding;
 
   // 1. Try structured text formats first (XML, Enigma2 lamedb/.tv/.radio, SatcoDX, JSON, M3U, CSV/TXT)
-  if (!binary || ext === 'xml' || ext === 'sdx' || ext === 'tv' || ext === 'radio' || /lamedb/i.test(fileName)) {
-    const text = decodeBytes(bytes, chosenEncoding);
-    originalText = text;
+  const hasUtf16Bom =
+    bytes.length >= 2 &&
+    ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff));
+  if (!binary || hasUtf16Bom || ext === 'xml' || ext === 'sdx' || ext === 'tv' || ext === 'radio' || /lamedb/i.test(fileName)) {
+    const tryStructuredText = (enc: Exclude<EncodingOption, 'auto'>) => {
+      const txt = decodeBytes(bytes, enc);
+      let parsedRes: { satellites: Satellite[]; channels: Channel[] } | null = null;
+      let fmt = '';
+      if (options.profile === 'enigma2' || /lamedb/i.test(fileName)) {
+        parsedRes = parseEnigmaLamedb(txt, providerName);
+        if (parsedRes) fmt = 'Enigma2 lamedb';
+      }
+      if (!parsedRes && (ext === 'tv' || ext === 'radio' || /#SERVICE\s+/i.test(txt))) {
+        parsedRes = parseEnigmaBouquet(txt, ext, providerName);
+        if (parsedRes) fmt = 'Enigma2 Bouquet';
+      }
+      if (!parsedRes) {
+        parsedRes = parseXmlFile(txt, providerName);
+        if (parsedRes) fmt = options.profile === 'gx' ? 'GX XML' : 'XML Database';
+      }
+      if (!parsedRes) {
+        parsedRes = parseSatcoDx(txt, providerName);
+        if (parsedRes) fmt = 'SatcoDX';
+      }
+      if (!parsedRes) {
+        parsedRes = parseJsonOrCsvOrM3u(txt, ext, providerName);
+        if (parsedRes) fmt = ext.toUpperCase() || 'قائمة نصية';
+      }
+      return parsedRes ? { res: parsedRes, fmt, txt } : null;
+    };
 
-    if (options.profile === 'enigma2' || /lamedb/i.test(fileName)) {
-      result = parseEnigmaLamedb(text, providerName);
-      if (result) detectedFormat = 'Enigma2 lamedb';
-    }
-    if (!result && (ext === 'tv' || ext === 'radio' || /#SERVICE\s+/i.test(text))) {
-      result = parseEnigmaBouquet(text, ext, providerName);
-      if (result) detectedFormat = 'Enigma2 Bouquet';
-    }
-    if (!result) {
-      result = parseXmlFile(text, providerName);
-      if (result) detectedFormat = options.profile === 'gx' ? 'GX XML' : 'XML Database';
-    }
-    if (!result) {
-      result = parseSatcoDx(text, providerName);
-      if (result) detectedFormat = 'SatcoDX';
-    }
-    if (!result) {
-      result = parseJsonOrCsvOrM3u(text, ext, providerName);
-      if (result) detectedFormat = ext.toUpperCase() || 'قائمة نصية';
+    const primaryStruct = tryStructuredText(chosenEncoding);
+    if (primaryStruct) {
+      result = primaryStruct.res;
+      detectedFormat = primaryStruct.fmt;
+      originalText = primaryStruct.txt;
+      usedEncoding = chosenEncoding;
+      // If auto mode decoded zero Arabic characters from a text file, test Arabic single-byte & UTF-16 encodings!
+      if (options.encoding === 'auto') {
+        let bestArCount = primaryStruct.res.channels.filter((c) => /[\u0621-\u064A]{2,}/.test(c.name)).length;
+        if (bestArCount === 0) {
+          const retryEncs: Exclude<EncodingOption, 'auto'>[] = ['windows-1256', 'iso-8859-6', 'utf-16le', 'utf-16be'];
+          for (const retryEnc of retryEncs) {
+            if (retryEnc === chosenEncoding) continue;
+            try {
+              const altStruct = tryStructuredText(retryEnc);
+              if (!altStruct) continue;
+              const arAlt = altStruct.res.channels.filter((c) => /[\u0621-\u064A]{2,}/.test(c.name)).length;
+              if (arAlt > bestArCount) {
+                bestArCount = arAlt;
+                result = altStruct.res;
+                detectedFormat = altStruct.fmt;
+                originalText = altStruct.txt;
+                usedEncoding = retryEnc;
+              }
+            } catch {
+              // ignore incompatible encoding retry
+            }
+          }
+        }
+      }
+    } else {
+      originalText = decodeBytes(bytes, chosenEncoding);
     }
   }
 
-  // 2. Deep binary scan (prefers Arabic table when encoding=auto!)
+  // 2. Deep binary scan (strongly prefers genuine Arabic channel tables when encoding=auto!)
   if (!result) {
     if (options.encoding === 'auto') {
-      const trials: Exclude<EncodingOption, 'auto'>[] = ['windows-1256', 'utf-8', 'utf-16le', 'utf-16be', 'iso-8859-6'];
+      const trials: Exclude<EncodingOption, 'auto'>[] = ['iso-8859-6', 'windows-1256', 'utf-8', 'utf-16le', 'utf-16be'];
       let bestTrial: ReturnType<typeof scanAlignedBinaryTables> = null;
       let bestEnc: Exclude<EncodingOption, 'auto'> = 'windows-1256';
       let bestRank = -1;
@@ -1607,17 +1872,28 @@ export function parseReceiverBytes(
       for (const enc of trials) {
         const trial = scanAlignedBinaryTables(bytes, enc, providerName);
         if (!trial) continue;
-        // Strongly prefer the real Arabic channel table over any ASCII/English fallback read!
+        // Count real Arabic "ال" prefix, penalize false "ان" mis-decode (0xE4=ل decoded as ن in windows-1256), and penalize Latin-1 mojibake
+        let alBonus = 0;
+        let mojibakePenalty = 0;
+        let falseAnPenalty = 0;
+        for (const ch of trial.channels) {
+          if (/(?:^|\s)ال[\u0621-\u064A]{2,}/.test(ch.name)) alBonus += 6;
+          if (/(?:^|\s)ان[\u0621-\u064A]{2,}/.test(ch.name) && enc === 'windows-1256') falseAnPenalty += 3;
+          if (/[àâçèéêëîïôùûüÀÂÇÈÉÊËÎÏÔÙÛÜ]/.test(ch.name)) mojibakePenalty += 40;
+        }
         const arBonus =
-          trial.arabicCount >= 5
-            ? 400 + trial.arabicRatio * 350 + Math.min(trial.arabicCount, 200) * 2
+          trial.arabicCount >= 3
+            ? 1200 + trial.arabicRatio * 800 + Math.min(trial.arabicCount, 400) * 3
             : trial.arabicRatio * 120;
         const satBonus = Math.min(trial.satellites.length, 60) * 1.5;
         const rank =
           trial.avgScore +
-          Math.min(trial.channels.length, 600) * 0.18 +
+          Math.min(trial.channels.length, 800) * 0.15 +
           arBonus +
-          satBonus;
+          Math.min(alBonus, 600) +
+          satBonus -
+          mojibakePenalty -
+          Math.min(falseAnPenalty, 240);
         if (rank > bestRank) {
           bestRank = rank;
           bestTrial = trial;

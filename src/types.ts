@@ -374,11 +374,13 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
 };
 
 export const CHANNEL_CATEGORIES = [
+  'قرآن',
   'دينية',
   'أخبار',
   'أطفال',
   'عام',
   'دراما',
+  'أفلام',
   'أفلام عربية',
   'أفلام أجنبية',
   'رياضة',

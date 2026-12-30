@@ -55,7 +55,7 @@ const RAW_EXTRA_DEVICES: Array<Omit<DeviceEncyclopediaEntry, 'notes'>> = [
     updateInstructions: 'حدّث السوفت من القائمة أو عبر التحديث الأونلاين FTP بعد أخذ نسخة احتياطية.',
   },
   {
-    id: 'dev_starsat_2000_extreme',
+    id: 'dev_starsat_2000_extreme_2026',
     brand: 'StarSat',
     model: 'SR-2000HD Extreme / Hyper / T13 / T14',
     category: 'رسيفر ساتلايت',

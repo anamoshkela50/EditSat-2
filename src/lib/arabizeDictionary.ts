@@ -570,8 +570,11 @@ export function getSmartSortRank(
     return { rank: 61, category: 'أفلام' };
   }
 
-  // 1. القنوات الدينية (1-15)
-  if (/قرآن|قران|quran|سنة\s*نبوية|سنه\s*نبويه|سنة|sunnah|المجد|majd|اقرأ|اقرا|iqraa|الناس|alnas|الرسالة|resalah|الرحمة|rahma|الندى|nada|الفتح|fath|مكة|makkah|المدينة|مدينه|madina|إسلام|اسلام|islam|الهدى|huda|ديني|العفاسي|afasy|الصفا|safa|وصال|wesal/.test(n)) {
+  // 1. القنوات الدينية (1-15) — تمييز قنوات القرآن الكريم
+  if (/قرآن|قران|quran|العفاسي|afasy/.test(n)) {
+    return { rank: 9, category: 'قرآن' };
+  }
+  if (/سنة\s*نبوية|سنه\s*نبويه|سنة|سنه|النبو|المجد|majd|اقرأ|اقرا|iqraa|الناس|alnas|الرسالة|resalah|الرحمة|rahma|الندى|nada|الفتح|fath|مكة|makkah|المدينة|مدينه|madina|إسلام|اسلام|islam|الهدى|huda|ديني|الصفا|safa|وصال|wesal|عثيمين|الإرث|الارث/.test(n)) {
     return { rank: 10, category: 'دينية' };
   }
 
@@ -592,11 +595,14 @@ export function getSmartSortRank(
 
   // Fallback to existing category if already assigned manually
   if (category) {
-    if (category === 'قرآن' || category === 'دينية') return { rank: 10, category: 'دينية' };
+    if (category === 'قرآن') return { rank: 9, category: 'قرآن' };
+    if (category === 'دينية') return { rank: 10, category: 'دينية' };
     if (category === 'أخبار') return { rank: 20, category: 'أخبار' };
     if (category === 'أطفال') return { rank: 30, category: 'أطفال' };
     if (category === 'دراما') return { rank: 50, category: 'دراما' };
-    if (category === 'أفلام') return { rank: /[\u0600-\u06FF]/.test(name) ? 60 : 61, category: 'أفلام' };
+    if (category === 'أفلام' || category === 'أفلام عربية' || category === 'أفلام أجنبية') {
+      return { rank: /[\u0600-\u06FF]/.test(name) ? 60 : 61, category };
+    }
     if (category === 'رياضة') return { rank: 70, category: 'رياضة' };
     if (category === 'وثائقيات') return { rank: 80, category: 'وثائقيات' };
     if (category === 'تعليمي') return { rank: 85, category: 'تعليمي' };

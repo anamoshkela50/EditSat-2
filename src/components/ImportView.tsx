@@ -1,13 +1,13 @@
-import { Eye, FileUp, Loader2, RefreshCw, X } from 'lucide-react';
-import React, { useRef, useState } from 'react';
+import { CheckCircle2, Eye, FileUp, Loader2, RefreshCw } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ENCODING_OPTIONS,
   RECEIVER_PROFILES,
   type EncodingOption,
-  type EncodingPreviewItem,
   type ParsedDataset,
   type ReceiverProfileId,
 } from '../types';
+import type { EncodingPreviewItem } from '../types';
 
 interface ImportViewProps {
   profile: ReceiverProfileId;
@@ -33,28 +33,49 @@ export const ImportView: React.FC<ImportViewProps> = ({
   onInspectEncodings,
 }) => {
   const fileRef = useRef<HTMLInputElement>(null);
-  const [previews, setPreviews] = useState<EncodingPreviewItem[] | null>(null);
+  const [inspectTick, setInspectTick] = useState(0);
 
-  const handleOpenInspect = () => {
-    const items = onInspectEncodings();
-    setPreviews(items);
-  };
+  const rawBytes = currentDataset?.rawBytes;
+  const activeEnc = currentDataset?.encodingUsed;
+
+  // Automatically inspect encodings whenever a file is loaded so preview is visible by default
+  const previews = useMemo(() => {
+    if (!rawBytes) return [];
+    void inspectTick;
+    const list = onInspectEncodings();
+    if (!activeEnc) return list;
+    return [...list].sort((a, b) => {
+      if (a.encoding === activeEnc && b.encoding !== activeEnc) return -1;
+      if (b.encoding === activeEnc && a.encoding !== activeEnc) return 1;
+      return b.readabilityScore - a.readabilityScore;
+    });
+  }, [rawBytes, activeEnc, inspectTick, onInspectEncodings]);
+
+  const effectiveSelectEncoding: EncodingOption =
+    encoding === 'auto' && currentDataset?.encodingUsed
+      ? currentDataset.encodingUsed
+      : encoding;
 
   return (
     <div className="space-y-4">
-      <div className="sat-card rounded-2xl p-5 sm:p-6 space-y-5">
-        <div>
-          <h2 className="text-lg font-extrabold">استيراد ملف القنوات</h2>
+      <div className="sat-card rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base sm:text-lg font-extrabold">استيراد ملف القنوات</h2>
+          {currentDataset && (
+            <span className="text-xs font-bold text-[var(--sat-primary)] bg-[var(--sat-primary-soft)] px-2.5 py-1 rounded-lg">
+              الترميز الحالي: {currentDataset.encodingUsed}
+            </span>
+          )}
         </div>
 
         {/* Receiver & Encoding Pre-upload selectors */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-bold mb-1.5">نوع الريسيفر (قبل الرفع)</label>
             <select
               value={profile}
               onChange={(e) => onChangeProfile(e.target.value as ReceiverProfileId)}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm font-semibold"
+              className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm font-semibold"
             >
               {RECEIVER_PROFILES.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -66,7 +87,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
           <div>
             <label className="block text-xs font-bold mb-1.5">ترميز اللغة العربية</label>
             <select
-              value={encoding}
+              value={effectiveSelectEncoding}
               onChange={(e) => {
                 const next = e.target.value as EncodingOption;
                 onChangeEncoding(next);
@@ -74,11 +95,12 @@ export const ImportView: React.FC<ImportViewProps> = ({
                   onReparseCurrent(next, profile);
                 }
               }}
-              className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm font-semibold"
+              className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm font-semibold"
             >
               {ENCODING_OPTIONS.map((o) => (
                 <option key={o.id} value={o.id}>
                   {o.label}
+                  {currentDataset?.encodingUsed === o.id ? ' (الحالي للملف)' : ''}
                 </option>
               ))}
             </select>
@@ -94,7 +116,7 @@ export const ImportView: React.FC<ImportViewProps> = ({
             const f = e.dataTransfer.files?.[0];
             if (f && !importing) onFileSelected(f);
           }}
-          className="border-2 border-dashed border-[var(--sat-border)] hover:border-[var(--sat-primary)] rounded-2xl p-8 text-center cursor-pointer transition bg-[var(--sat-surface-muted)]/60"
+          className="border-2 border-dashed border-[var(--sat-border)] hover:border-[var(--sat-primary)] rounded-2xl p-6 text-center cursor-pointer transition bg-[var(--sat-surface-muted)]/60"
         >
           <input
             ref={fileRef}
@@ -106,20 +128,20 @@ export const ImportView: React.FC<ImportViewProps> = ({
             }}
             className="hidden"
           />
-          <div className="w-14 h-14 rounded-2xl sat-btn-primary mx-auto flex items-center justify-center mb-3">
-            {importing ? <Loader2 className="w-7 h-7 animate-spin" /> : <FileUp className="w-7 h-7" />}
+          <div className="w-12 h-12 rounded-2xl sat-btn-primary mx-auto flex items-center justify-center mb-2.5">
+            {importing ? <Loader2 className="w-6 h-6 animate-spin" /> : <FileUp className="w-6 h-6" />}
           </div>
           <p className="text-sm font-extrabold">
             {importing ? 'جارٍ قراءة الملف...' : 'اضغط لاختيار ملف القنوات أو اسحبه هنا'}
           </p>
         </div>
 
-        {/* Current file actions & Encoding Inspector */}
+        {/* Current file summary */}
         {currentDataset && (
-          <div className="rounded-2xl sat-surface-muted p-4 space-y-3">
+          <div className="rounded-2xl sat-surface-muted p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
-                <p className="text-xs text-[var(--sat-text-muted)]">الملف المفتوح حالياً</p>
+                <p className="text-[11px] text-[var(--sat-text-muted)]">الملف المفتوح حالياً</p>
                 <p dir="ltr" className="text-sm font-extrabold truncate text-right">
                   {currentDataset.archiveSourceName || currentDataset.fileName}
                 </p>
@@ -137,18 +159,18 @@ export const ImportView: React.FC<ImportViewProps> = ({
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={handleOpenInspect}
-                    className="min-h-[40px] px-3.5 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center gap-1.5"
+                    onClick={() => setInspectTick((t) => t + 1)}
+                    className="min-h-[38px] px-3 rounded-xl sat-card text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Eye className="w-4 h-4" />
-                    <span>فحص ومعاينة الترميزات</span>
+                    <Eye className="w-3.5 h-3.5 sat-text-primary" />
+                    <span>تحديث المعاينة</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => onReparseCurrent(encoding, profile)}
-                    className="min-h-[40px] px-3.5 rounded-xl sat-card text-xs font-bold inline-flex items-center gap-1.5"
+                    onClick={() => onReparseCurrent(effectiveSelectEncoding, profile)}
+                    className="min-h-[38px] px-3 rounded-xl sat-card text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
-                    <RefreshCw className="w-4 h-4" />
+                    <RefreshCw className="w-3.5 h-3.5" />
                     <span>إعادة قراءة</span>
                   </button>
                 </div>
@@ -171,66 +193,80 @@ export const ImportView: React.FC<ImportViewProps> = ({
         )}
       </div>
 
-      {/* Encoding Preview Modal */}
-      {previews && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
-          <div className="w-full max-w-xl sat-card rounded-3xl p-5 sm:p-6 shadow-xl my-auto space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-extrabold">معاينة ترميزات اللغة</h3>
-                <p className="text-xs text-[var(--sat-text-muted)]">
-                  اختر الترميز الذي يعرض أسماء القنوات العربية بشكل واضح وسليم:
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPreviews(null)}
-                className="p-2 rounded-xl hover:bg-[var(--sat-surface-muted)]"
-                aria-label="إغلاق"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      {/* Inline Encoding Preview (ALWAYS visible by default when a file is loaded) */}
+      {currentDataset?.rawBytes && previews.length > 0 && (
+        <div className="sat-card rounded-2xl p-4 space-y-3 border border-[var(--sat-primary)]/25">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold flex items-center gap-1.5">
+                <Eye className="w-4 h-4 sat-text-primary" />
+                <span>فحص ومعاينة الترميزات</span>
+              </h3>
+              <p className="text-xs text-[var(--sat-text-muted)]">
+                تم اختيار ترميز الملف تلقائياً — ويمكنك التبديل لأي ترميز آخر بضغطة واحدة.
+              </p>
             </div>
+          </div>
 
-            <div className="space-y-3 max-h-[60vh] overflow-y-auto pl-1">
-              {previews.map((item) => (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {previews.map((item) => {
+              const isCurrent = item.encoding === currentDataset.encodingUsed;
+              return (
                 <div
                   key={item.encoding}
-                  className="rounded-2xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] p-3.5 space-y-2"
+                  className={`rounded-2xl border p-3 space-y-2 transition ${
+                    isCurrent
+                      ? 'border-[var(--sat-primary)] bg-[var(--sat-primary-soft)]/50 shadow-xs'
+                      : 'border-[var(--sat-border)] bg-[var(--sat-surface-muted)]'
+                  }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-extrabold">{item.label}</p>
-                      <p className="text-xs text-[var(--sat-text-muted)] tabular-nums">
-                        قنوات مكتشفة: {item.totalFound} · عربية: {item.arabicCount}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-xs sm:text-sm font-extrabold truncate">{item.label}</p>
+                        {isCurrent && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded-full whitespace-nowrap">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>الحالي</span>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[var(--sat-text-muted)] tabular-nums">
+                        قنوات: {item.totalFound} · عربية: {item.arabicCount}
                       </p>
                     </div>
                     <button
                       type="button"
+                      disabled={isCurrent}
                       onClick={() => {
                         onChangeEncoding(item.encoding);
                         onReparseCurrent(item.encoding, profile);
-                        setPreviews(null);
                       }}
-                      className="min-h-[38px] px-4 rounded-xl sat-btn-primary text-xs font-bold"
+                      className={`min-h-[34px] px-3 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
+                        isCurrent
+                          ? 'bg-emerald-600/15 text-emerald-700 dark:text-emerald-300 cursor-default'
+                          : 'sat-btn-primary'
+                      }`}
                     >
-                      اعتماد هذا الترميز
+                      {isCurrent ? 'مُفعّل' : 'اعتماد'}
                     </button>
                   </div>
                   {item.sampleNames.length > 0 ? (
-                    <div className="text-xs text-[var(--sat-text)] flex flex-wrap gap-x-3 gap-y-1 pt-1 border-t border-[var(--sat-border)]">
-                      {item.sampleNames.map((sn, i) => (
+                    <div className="text-xs text-[var(--sat-text)] flex flex-wrap gap-x-2.5 gap-y-1 pt-1.5 border-t border-[var(--sat-border)]">
+                      {item.sampleNames.slice(0, 6).map((sn, i) => (
                         <span key={i} className="font-semibold">
                           {sn}
                         </span>
                       ))}
                     </div>
                   ) : (
-                    <p className="text-xs text-[var(--sat-text-muted)]">لا توجد عينات واضحة بهذا الترميز.</p>
+                    <p className="text-[11px] text-[var(--sat-text-muted)] pt-1 border-t border-[var(--sat-border)]">
+                      لا توجد عينات واضحة بهذا الترميز.
+                    </p>
                   )}
                 </div>
-              ))}
-            </div>
+              );
+            })}
           </div>
         </div>
       )}

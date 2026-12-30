@@ -9,6 +9,7 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   Check,
@@ -25,12 +26,14 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Settings,
   Smartphone,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { auth, db, handleFirestoreError, isOwnerEmail, OperationType } from '../lib/firebase';
 import {
   generateRandomAccessCode,
@@ -129,6 +132,12 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const [generatedBatch, setGeneratedBatch] = useState<string[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [customDaysByHash, setCustomDaysByHash] = useState<Record<string, string>>({});
+  const [bulkAmount, setBulkAmount] = useState<number>(30);
+  const [bulkUnit, setBulkUnit] = useState<'days' | 'months'>('days');
+  const [bulkScope, setBulkScope] = useState<'all' | 'active'>('all');
+  const [bulkUpdating, setBulkUpdating] = useState(false);
+  const [codeSearch, setCodeSearch] = useState('');
+  const [codeStatusFilter, setCodeStatusFilter] = useState<'all' | 'active' | 'unused' | 'bound' | 'expired' | 'disabled'>('all');
 
   // Custom links form
   const [newLinkTitle, setNewLinkTitle] = useState('');
@@ -311,6 +320,53 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     }
   };
 
+  const handleBulkExtendCodes = async (daysToAdd: number, labelText?: string) => {
+    const targets = codes.filter((c) => (bulkScope === 'active' ? c.active : true));
+    if (targets.length === 0) {
+      onToast('لا توجد أكواد مطابقة للتجديد.', 'info');
+      return;
+    }
+    if (!Number.isFinite(daysToAdd) || daysToAdd < 1) {
+      onToast('أدخل مدة صحيحة للتجديد.', 'error');
+      return;
+    }
+    setBulkUpdating(true);
+    try {
+      const nowMs = Date.now();
+      const addedMs = Math.floor(daysToAdd) * 86400_000;
+      const chunkSize = 400;
+      for (let i = 0; i < targets.length; i += chunkSize) {
+        const chunk = targets.slice(i, i + chunkSize);
+        const batch = writeBatch(db);
+        for (const rec of chunk) {
+          const baseMs =
+            rec.expiresAt && new Date(rec.expiresAt).getTime() > nowMs
+              ? new Date(rec.expiresAt).getTime()
+              : nowMs;
+          const nextExpiry = Timestamp.fromDate(new Date(baseMs + addedMs));
+          batch.update(doc(db, 'accessCodes', rec.codeHash), {
+            expiresAt: nextExpiry,
+            active: true,
+            durationDays: Math.floor(daysToAdd),
+            renewCount: (rec.renewCount || 0) + 1,
+            lastRenewedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+      await loadCodes();
+      onToast(
+        `تم تجديد ${targets.length} كود (${labelText || `+${Math.floor(daysToAdd)} يوم`}) بنجاح.`,
+        'success'
+      );
+    } catch {
+      onToast('تعذّر التجديد الجماعي للأكواد.', 'error');
+    } finally {
+      setBulkUpdating(false);
+    }
+  };
+
   const getActivityInfo = (rec: AccessCodeRecord, isExpired: boolean) => {
     if (!rec.active) return { label: 'موقوف', cls: 'text-red-600 dark:text-red-400', dot: 'bg-red-500' };
     if (isExpired) return { label: 'منتهي الصلاحية', cls: 'text-red-600 dark:text-red-400', dot: 'bg-red-500' };
@@ -394,6 +450,28 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
 
   const waPreview = normalizeWhatsAppUrl(draft.whatsappLink);
   const tgPreview = normalizeTelegramUrl(draft.telegramLink);
+
+  const filteredCodes = useMemo(() => {
+    const rawQ = codeSearch.trim().toLowerCase();
+    const compactQ = rawQ.replace(/[\s\-_]/g, '');
+    const now = Date.now();
+    return codes.filter((rec) => {
+      const isExpired = Boolean(rec.expiresAt && new Date(rec.expiresAt).getTime() <= now);
+      if (codeStatusFilter === 'active' && (!rec.active || isExpired)) return false;
+      if (codeStatusFilter === 'disabled' && rec.active) return false;
+      if (codeStatusFilter === 'expired' && !isExpired) return false;
+      if (codeStatusFilter === 'bound' && !rec.deviceId && !rec.boundIp) return false;
+      if (codeStatusFilter === 'unused' && (rec.deviceId || rec.lastUsedAt)) return false;
+
+      if (!rawQ) return true;
+      const plain = (rec.plainCode || '').toLowerCase();
+      const hay = `${plain} ${rec.mask || ''} ${rec.label || ''} ${rec.receiverType || ''} ${rec.boundIp || ''} ${rec.deviceId || ''}`.toLowerCase();
+      if (hay.includes(rawQ)) return true;
+      if (compactQ && plain.replace(/[\s\-_]/g, '').includes(compactQ)) return true;
+      if (compactQ && (rec.mask || '').toLowerCase().replace(/[\s\-_*]/g, '').includes(compactQ)) return true;
+      return false;
+    });
+  }, [codes, codeSearch, codeStatusFilter]);
 
   const subTabs: Array<{ id: OwnerSubTab; label: string; icon: React.ReactNode }> = [
     { id: 'codes', label: 'أكواد الدخول', icon: <KeyRound className="w-4 h-4" /> },
@@ -568,26 +646,164 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
             )}
           </div>
 
-          <div className="sat-card rounded-2xl p-4 sm:p-5">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-base font-bold">الأكواد المسجلة ({codes.length})</h3>
+          <div className="sat-card rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold">
+                الأكواد المسجلة ({codeSearch.trim() || codeStatusFilter !== 'all' ? `${filteredCodes.length} من ${codes.length}` : codes.length})
+              </h3>
               <button
                 type="button"
                 onClick={loadCodes}
-                className="min-h-[38px] px-3 rounded-xl border border-[var(--sat-border)] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[var(--sat-surface-muted)]"
+                className="min-h-[38px] px-3 rounded-xl border border-[var(--sat-border)] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[var(--sat-surface-muted)] cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingCodes ? 'animate-spin' : ''}`} />
                 <span>تحديث</span>
               </button>
             </div>
 
+            {codes.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="w-4 h-4 text-[var(--sat-text-muted)] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={codeSearch}
+                    onChange={(e) => setCodeSearch(e.target.value)}
+                    placeholder="ابحث بكود المستخدم أو الاسم أو الـ IP أو نوع الريسيفر..."
+                    className="w-full min-h-[42px] pr-9 pl-9 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]/25 focus:border-[var(--sat-primary)]"
+                  />
+                  {codeSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setCodeSearch('')}
+                      aria-label="مسح البحث"
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[var(--sat-text-muted)] hover:text-[var(--sat-text)] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                <select
+                  value={codeStatusFilter}
+                  onChange={(e) => setCodeStatusFilter(e.target.value as typeof codeStatusFilter)}
+                  aria-label="تصفية حسب حالة الكود"
+                  className="min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-xs font-bold"
+                >
+                  <option value="all">كل الحالات</option>
+                  <option value="active">نشط</option>
+                  <option value="unused">غير مستخدم</option>
+                  <option value="bound">مربوط بجهاز</option>
+                  <option value="expired">منتهي</option>
+                  <option value="disabled">موقوف</option>
+                </select>
+              </div>
+            )}
+
+            {codes.length > 0 && (
+              <div className="rounded-xl border border-[var(--sat-primary)]/30 bg-[var(--sat-primary-soft)]/35 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-[var(--sat-primary)]">
+                    تجديد جماعي للمدة ({bulkScope === 'all' ? `كل الأكواد: ${codes.length}` : `النشطة فقط: ${codes.filter((c) => c.active).length}`})
+                  </span>
+                  <div className="inline-flex rounded-lg border border-[var(--sat-border)] overflow-hidden bg-[var(--sat-surface)]">
+                    <button
+                      type="button"
+                      onClick={() => setBulkScope('all')}
+                      className={`px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                        bulkScope === 'all' ? 'bg-[var(--sat-primary)] text-white' : 'text-[var(--sat-text-muted)]'
+                      }`}
+                    >
+                      الكل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkScope('active')}
+                      className={`px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                        bulkScope === 'active' ? 'bg-[var(--sat-primary)] text-white' : 'text-[var(--sat-text-muted)]'
+                      }`}
+                    >
+                      النشطة فقط
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { d: 7, label: '+7 أيام' },
+                    { d: 30, label: '+شهر (30 يوم)' },
+                    { d: 90, label: '+3 شهور' },
+                    { d: 180, label: '+6 شهور' },
+                    { d: 365, label: '+سنة' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      disabled={bulkUpdating}
+                      onClick={() => handleBulkExtendCodes(opt.d, opt.label)}
+                      className="min-h-[34px] px-2.5 rounded-lg sat-card border border-[var(--sat-primary)]/40 text-[var(--sat-primary)] text-[11px] font-bold hover:bg-[var(--sat-primary-soft)] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+
+                  <div className="inline-flex items-center gap-1.5 mr-auto flex-wrap">
+                    <input
+                      type="number"
+                      min={1}
+                      max={bulkUnit === 'months' ? 120 : 3650}
+                      value={bulkAmount}
+                      onChange={(e) => setBulkAmount(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-20 min-h-[34px] px-2.5 rounded-lg border border-[var(--sat-border)] sat-card text-xs font-bold tabular-nums"
+                    />
+                    <select
+                      value={bulkUnit}
+                      onChange={(e) => setBulkUnit(e.target.value as 'days' | 'months')}
+                      className="min-h-[34px] px-2 rounded-lg border border-[var(--sat-border)] sat-card text-xs font-bold"
+                    >
+                      <option value="days">أيام</option>
+                      <option value="months">شهور</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={bulkUpdating}
+                      onClick={() => {
+                        const days = bulkUnit === 'months' ? bulkAmount * 30 : bulkAmount;
+                        const lbl = bulkUnit === 'months' ? `+${bulkAmount} شهر` : `+${bulkAmount} يوم`;
+                        handleBulkExtendCodes(days, lbl);
+                      }}
+                      className="min-h-[34px] px-3.5 rounded-lg sat-btn-primary text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      {bulkUpdating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                      <span>تجديد الكل</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {codes.length === 0 ? (
               <p className="text-sm text-[var(--sat-text-muted)] py-6 text-center">
                 لا توجد أكواد بعد. قم بإنشاء أول كود من الأعلى.
               </p>
+            ) : filteredCodes.length === 0 ? (
+              <div className="py-6 text-center space-y-2">
+                <p className="text-sm font-semibold text-[var(--sat-text-muted)]">
+                  لا توجد أكواد مطابقة للبحث.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCodeSearch('');
+                    setCodeStatusFilter('all');
+                  }}
+                  className="min-h-[36px] px-4 rounded-xl sat-btn-primary text-xs font-bold cursor-pointer"
+                >
+                  مسح البحث
+                </button>
+              </div>
             ) : (
               <div className="space-y-2.5">
-                {codes.map((rec) => {
+                {filteredCodes.map((rec) => {
                   const cd = computeCountdown(rec.expiresAt);
                   const act = getActivityInfo(rec, cd.status === 'expired');
                   return (

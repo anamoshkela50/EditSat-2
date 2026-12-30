@@ -1,15 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Binary,
-  Check,
   Compass,
-  Copy,
   Download,
   Image as ImageIcon,
   Loader2,
   MessageSquare,
   Palette,
-  Send,
   Sparkles,
   Stethoscope,
   Upload,
@@ -19,6 +16,7 @@ import type { Channel, ParsedDataset, Satellite } from '../types';
 import { detectFileDiagnostics } from '../lib/receiverParser';
 import { computeCrc32 } from '../lib/receiverExporter';
 import { triggerDownload } from '../lib/utils';
+import { AiAssistantChat } from './AiAssistantChat';
 
 interface AiSuiteViewProps {
   activeDataset: ParsedDataset | null;
@@ -104,80 +102,395 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
     }
   };
 
-  // 2. ChatGPT-style Streaming Assistant chat state
-  const [messages, setMessages] = useState<Array<{ role: 'user' | 'assistant'; text: string }>>([]);
-  const [chatInput, setChatInput] = useState('');
-  const [chatLoading, setChatLoading] = useState(false);
-  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
-
-  // Live mobile compass state (DeviceOrientation API)
+  // Live phone hardware compass state (AbsoluteOrientationSensor + tilt-compensated DeviceOrientation + Magnetometer fusion)
   const [liveCompassActive, setLiveCompassActive] = useState(false);
   const [deviceHeading, setDeviceHeading] = useState<number | null>(null);
-  const orientationHandlerRef = useRef<((e: DeviceOrientationEvent) => void) | null>(null);
+  const [compassBlocked, setCompassBlocked] = useState(false);
+  const [compassErrorMsg, setCompassErrorMsg] = useState('');
+  const [compassSourceLabel, setCompassSourceLabel] = useState('');
+  const [compassNeedsIosTap, setCompassNeedsIosTap] = useState(false);
+  const smoothDialRef = useRef<number>(0);
+  const hasFilteredRef = useRef<boolean>(false);
+  const absHandlerRef = useRef<((e: DeviceOrientationEvent) => void) | null>(null);
+  const relHandlerRef = useRef<((e: DeviceOrientationEvent) => void) | null>(null);
+  const oriSensorRef = useRef<{ stop?: () => void } | null>(null);
+  const magSensorRef = useRef<{ stop?: () => void } | null>(null);
+  const accSensorRef = useRef<{ stop?: () => void } | null>(null);
+  const accVecRef = useRef<[number, number, number] | null>(null);
+  const fallbackTimerRef = useRef<number | null>(null);
+  const gotLiveRef = useRef<boolean>(false);
+  const gotAbsoluteRef = useRef<boolean>(false);
+  const compassSvgRef = useRef<SVGSVGElement | null>(null);
 
-  const stopLiveCompass = () => {
-    const handler = orientationHandlerRef.current;
-    if (handler) {
-      window.removeEventListener('deviceorientationabsolute', handler as EventListener, true);
-      window.removeEventListener('deviceorientation', handler, true);
-      orientationHandlerRef.current = null;
+  const isInIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
+  const cleanupCompassSources = () => {
+    if (fallbackTimerRef.current !== null) {
+      window.clearTimeout(fallbackTimerRef.current);
+      fallbackTimerRef.current = null;
     }
-    setLiveCompassActive(false);
+    for (const ref of [oriSensorRef, magSensorRef, accSensorRef]) {
+      if (ref.current) {
+        try {
+          ref.current.stop?.();
+        } catch {
+          // ignore stop errors
+        }
+        ref.current = null;
+      }
+    }
+    accVecRef.current = null;
+    if (absHandlerRef.current) {
+      window.removeEventListener('deviceorientationabsolute', absHandlerRef.current as EventListener, true);
+      absHandlerRef.current = null;
+    }
+    if (relHandlerRef.current) {
+      window.removeEventListener('deviceorientation', relHandlerRef.current, true);
+      relHandlerRef.current = null;
+    }
   };
 
-  const toggleLiveCompass = async () => {
-    if (liveCompassActive) {
-      stopLiveCompass();
-      return;
+  const stopLiveCompass = () => {
+    cleanupCompassSources();
+    gotLiveRef.current = false;
+    gotAbsoluteRef.current = false;
+    hasFilteredRef.current = false;
+    setLiveCompassActive(false);
+    setCompassBlocked(false);
+    setCompassErrorMsg('');
+    setCompassSourceLabel('');
+  };
+
+  const getScreenAngleRad = (): number => {
+    const deg =
+      typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.angle === 'number'
+        ? screen.orientation.angle
+        : typeof (window as unknown as { orientation?: number }).orientation === 'number'
+        ? Number((window as unknown as { orientation?: number }).orientation)
+        : 0;
+    return (deg * Math.PI) / 180;
+  };
+
+  const applyHeadingReading = (rawHeading: number, label: string) => {
+    if (!Number.isFinite(rawHeading)) return;
+    const normalized = ((rawHeading % 360) + 360) % 360;
+    if (!hasFilteredRef.current) {
+      smoothDialRef.current = normalized;
+      hasFilteredRef.current = true;
+      setDeviceHeading(normalized);
+    } else {
+      const prev = smoothDialRef.current;
+      const prevNorm = ((prev % 360) + 360) % 360;
+      let delta = normalized - prevNorm;
+      if (delta > 180) delta -= 360;
+      if (delta < -180) delta += 360;
+      // Low-pass filter for jitter-free real magnetometer tracking
+      const next = prev + delta * 0.24;
+      smoothDialRef.current = next;
+      setDeviceHeading(((next % 360) + 360) % 360);
     }
-    if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
-      notify('المتصفح لا يدعم مستشعر البوصلة في هذا الجهاز.', 'info');
-      return;
+    gotLiveRef.current = true;
+    setCompassBlocked(false);
+    setCompassErrorMsg('');
+    setCompassSourceLabel(label);
+  };
+
+  // Tilt-compensated compass heading from W3C Z-X'-Y'' rotation matrix (works flat AND upright!)
+  const computeHeadingFromMatrix = (
+    r00: number, r01: number, r02: number,
+    r10: number, r11: number, r12: number,
+    r22: number
+  ): number | null => {
+    // When phone is held upright pointing the top/back camera toward the horizon, use back axis -Z;
+    // when phone lies flatter in hand, use screen-up axis +Y. Blend smoothly by tilting angle.
+    const upright = Math.abs(r22) < 0.65;
+    const vx = upright ? -r02 : r01;
+    const vy = upright ? -r12 : r11;
+    if (Math.hypot(vx, vy) < 1e-4) {
+      // Fallback to +X if edge cases occur
+      const fx = r00;
+      const fy = r10;
+      if (Math.hypot(fx, fy) < 1e-4) return null;
+      const deg = ((Math.atan2(fx, fy) * 180) / Math.PI - 90 + (getScreenAngleRad() * 180) / Math.PI + 360) % 360;
+      return deg;
     }
+    // ENU world frame: +X = East, +Y = North -> clockwise azimuth from North is atan2(East, North)
+    const screenDeg = (getScreenAngleRad() * 180) / Math.PI;
+    const azDeg = (Math.atan2(vx, vy) * 180) / Math.PI;
+    return ((azDeg + screenDeg) % 360 + 360) % 360;
+  };
+
+  const readHeadingFromEvent = (event: DeviceOrientationEvent): number | null => {
+    const ext = event as unknown as { webkitCompassHeading?: number; absolute?: boolean };
+    if (typeof ext.webkitCompassHeading === 'number' && Number.isFinite(ext.webkitCompassHeading) && ext.webkitCompassHeading >= 0) {
+      return ext.webkitCompassHeading;
+    }
+    if (typeof event.alpha !== 'number' || !Number.isFinite(event.alpha)) return null;
+    const beta = typeof event.beta === 'number' && Number.isFinite(event.beta) ? event.beta : 0;
+    const gamma = typeof event.gamma === 'number' && Number.isFinite(event.gamma) ? event.gamma : 0;
+
+    // W3C DeviceOrientation Euler Z(alpha)-X'(beta)-Y''(gamma) rotation matrix
+    const deg2rad = Math.PI / 180;
+    const z = event.alpha * deg2rad;
+    const x = beta * deg2rad;
+    const y = gamma * deg2rad;
+    const cX = Math.cos(x);
+    const cY = Math.cos(y);
+    const cZ = Math.cos(z);
+    const sX = Math.sin(x);
+    const sY = Math.sin(y);
+    const sZ = Math.sin(z);
+
+    const r00 = cZ * cY - sZ * sX * sY;
+    const r01 = -cX * sZ;
+    const r02 = cY * sZ * sX + cZ * sY;
+    const r10 = cY * sZ + cZ * sX * sY;
+    const r11 = cZ * cX;
+    const r12 = sZ * sY - cZ * cY * sX;
+    const r22 = cX * cY;
+    return computeHeadingFromMatrix(r00, r01, r02, r10, r11, r12, r22);
+  };
+
+  const readHeadingFromQuaternion = (q: number[]): number | null => {
+    if (!q || q.length < 4) return null;
+    const [x, y, z, w] = q;
+    const r00 = 1 - 2 * (y * y + z * z);
+    const r01 = 2 * (x * y - w * z);
+    const r02 = 2 * (x * z + w * y);
+    const r10 = 2 * (x * y + w * z);
+    const r11 = 1 - 2 * (x * x + z * z);
+    const r12 = 2 * (y * z - w * x);
+    const r22 = 1 - 2 * (x * x + y * y);
+    return computeHeadingFromMatrix(r00, r01, r02, r10, r11, r12, r22);
+  };
+
+  // Tilt-compensated heading directly from Magnetometer + Accelerometer vectors (Engine 4)
+  const readHeadingFromMagAcc = (
+    m: [number, number, number],
+    a: [number, number, number]
+  ): number | null => {
+    const [ax, ay, az] = a;
+    const [mx, my, mz] = m;
+    const aNorm = Math.hypot(ax, ay, az);
+    const mNorm = Math.hypot(mx, my, mz);
+    if (aNorm < 1e-3 || mNorm < 1e-3) return null;
+    // East = M x A
+    const ex = my * az - mz * ay;
+    const ey = mz * ax - mx * az;
+    const ez = mx * ay - my * ax;
+    const eNorm = Math.hypot(ex, ey, ez);
+    if (eNorm < 1e-3) return null;
+    const exu = ex / eNorm;
+    const eyu = ey / eNorm;
+    const ezu = ez / eNorm;
+    const axu = ax / aNorm;
+    const ayu = ay / aNorm;
+    const azu = az / aNorm;
+    // North = A x East
+    const nx = ayu * ezu - azu * eyu;
+    const ny = azu * exu - axu * ezu;
+    const nz = axu * eyu - ayu * exu;
+    const upright = Math.abs(azu) < 0.65;
+    const vx = upright ? -ezu : eyu;
+    const vy = upright ? -nz : ny;
+    if (Math.hypot(vx, vy) < 1e-4) return null;
+    const screenDeg = (getScreenAngleRad() * 180) / Math.PI;
+    return ((Math.atan2(vx, vy) * 180) / Math.PI + screenDeg + 360) % 360;
+  };
+
+  const startLiveCompass = async (fromUserTap = false) => {
+    cleanupCompassSources();
+    gotLiveRef.current = false;
+    gotAbsoluteRef.current = false;
+    hasFilteredRef.current = false;
+    setCompassBlocked(false);
+    setCompassErrorMsg('');
+    setCompassSourceLabel('');
+    setCompassNeedsIosTap(false);
+
+    // On iOS 13+, requestPermission must be triggered by a user tap gesture
     try {
-      const devOri = DeviceOrientationEvent as unknown as {
-        requestPermission?: () => Promise<'granted' | 'denied'>;
-      };
-      if (typeof devOri.requestPermission === 'function') {
+      const devOri =
+        typeof window !== 'undefined' && 'DeviceOrientationEvent' in window
+          ? (DeviceOrientationEvent as unknown as {
+              requestPermission?: () => Promise<'granted' | 'denied'>;
+            })
+          : null;
+      if (devOri && typeof devOri.requestPermission === 'function') {
+        if (!fromUserTap) {
+          setLiveCompassActive(true);
+          setCompassNeedsIosTap(true);
+          return;
+        }
         const res = await devOri.requestPermission();
         if (res !== 'granted') {
-          notify('يرجى السماح بالوصول لمستشعر الاتجاه.', 'error');
+          setLiveCompassActive(true);
+          setCompassBlocked(true);
+          setCompassErrorMsg('يرجى السماح بصلاحية الحركة والاتجاه من إعدادات المتصفح لربط البوصلة بمستشعر الهاتف.');
           return;
         }
       }
-      const handler = (event: DeviceOrientationEvent) => {
-        const webkitHeading = (event as unknown as { webkitCompassHeading?: number }).webkitCompassHeading;
-        let heading: number | null = null;
-        if (typeof webkitHeading === 'number' && Number.isFinite(webkitHeading)) {
-          heading = webkitHeading;
-        } else if (typeof event.alpha === 'number' && Number.isFinite(event.alpha)) {
-          // Standard compass heading (0 = North, 90 = East, 180 = South, 270 = West)
-          heading = (360 - event.alpha) % 360;
+    } catch {
+      // Continue trying Android/W3C sensor engines
+    }
+
+    let startedAnySensor = false;
+
+    // Engine 1: W3C AbsoluteOrientationSensor (Android Chrome fused magnetometer+gyro+accel)
+    try {
+      const SensorCtor = (window as unknown as {
+        AbsoluteOrientationSensor?: new (opts: { frequency: number; referenceFrame: string }) => {
+          quaternion?: number[];
+          addEventListener: (ev: string, fn: (e?: any) => void) => void;
+          start: () => void;
+          stop: () => void;
+        };
+      }).AbsoluteOrientationSensor;
+      if (typeof SensorCtor === 'function') {
+        const sensor = new SensorCtor({ frequency: 20, referenceFrame: 'device' });
+        sensor.addEventListener('reading', () => {
+          if (!sensor.quaternion) return;
+          const h = readHeadingFromQuaternion(sensor.quaternion);
+          if (h === null) return;
+          gotAbsoluteRef.current = true;
+          applyHeadingReading(h, 'مستشعر الهاتف المغناطيسي');
+        });
+        sensor.addEventListener('error', () => {
+          // Proceed with DeviceOrientation / Magnetometer engines
+        });
+        sensor.start();
+        oriSensorRef.current = sensor;
+        startedAnySensor = true;
+      }
+    } catch {
+      // Blocked or unavailable — proceed to next engines
+    }
+
+    // Engine 2 & 3: deviceorientationabsolute + deviceorientation (iOS webkitCompassHeading + Android absolute/relative)
+    if (typeof window !== 'undefined' && 'DeviceOrientationEvent' in window) {
+      startedAnySensor = true;
+
+      const handleAbs = (event: DeviceOrientationEvent) => {
+        if (oriSensorRef.current && gotAbsoluteRef.current && gotLiveRef.current) return;
+        const h = readHeadingFromEvent(event);
+        if (h === null) return;
+        gotAbsoluteRef.current = true;
+        if (relHandlerRef.current) {
+          window.removeEventListener('deviceorientation', relHandlerRef.current, true);
+          relHandlerRef.current = null;
         }
-        if (heading !== null) {
-          setDeviceHeading(((heading % 360) + 360) % 360);
+        applyHeadingReading(h, 'بوصلة الهاتف الحقيقية');
+      };
+
+      const handleRel = (event: DeviceOrientationEvent) => {
+        if (gotAbsoluteRef.current) return;
+        const ext = event as unknown as { webkitCompassHeading?: number; absolute?: boolean };
+        if (typeof ext.webkitCompassHeading === 'number' || ext.absolute === true) {
+          const h = readHeadingFromEvent(event);
+          if (h !== null) {
+            gotAbsoluteRef.current = true;
+            applyHeadingReading(h, 'بوصلة الهاتف الحقيقية');
+          }
+          return;
+        }
+        if (typeof event.alpha === 'number' && Number.isFinite(event.alpha)) {
+          const h = readHeadingFromEvent(event);
+          if (h !== null) applyHeadingReading(h, 'مستشعر الاتجاه النسبي');
         }
       };
-      orientationHandlerRef.current = handler;
-      window.addEventListener('deviceorientationabsolute', handler as EventListener, true);
-      window.addEventListener('deviceorientation', handler, true);
-      setLiveCompassActive(true);
-      notify('تم تفعيل البوصلة الحية — حرّك الموبايل للتوجيه.', 'success');
-    } catch {
-      notify('تعذّر تشغيل مستشعر البوصلة.', 'error');
+
+      absHandlerRef.current = handleAbs;
+      window.addEventListener('deviceorientationabsolute', handleAbs as EventListener, true);
+
+      relHandlerRef.current = handleRel;
+      window.addEventListener('deviceorientation', handleRel, true);
     }
+
+    // Engine 4: Raw Magnetometer + Accelerometer fusion fallback
+    try {
+      const win = window as unknown as {
+        Magnetometer?: new (opts: { frequency: number }) => {
+          x?: number; y?: number; z?: number;
+          addEventListener: (ev: string, fn: () => void) => void;
+          start: () => void; stop: () => void;
+        };
+        Accelerometer?: new (opts: { frequency: number }) => {
+          x?: number; y?: number; z?: number;
+          addEventListener: (ev: string, fn: () => void) => void;
+          start: () => void; stop: () => void;
+        };
+      };
+      if (typeof win.Magnetometer === 'function' && typeof win.Accelerometer === 'function') {
+        const acc = new win.Accelerometer({ frequency: 20 });
+        acc.addEventListener('reading', () => {
+          if (typeof acc.x === 'number' && typeof acc.y === 'number' && typeof acc.z === 'number') {
+            accVecRef.current = [acc.x, acc.y, acc.z];
+          }
+        });
+        acc.start();
+        accSensorRef.current = acc;
+
+        const mag = new win.Magnetometer({ frequency: 20 });
+        mag.addEventListener('reading', () => {
+          if (gotAbsoluteRef.current) return;
+          if (
+            accVecRef.current &&
+            typeof mag.x === 'number' &&
+            typeof mag.y === 'number' &&
+            typeof mag.z === 'number'
+          ) {
+            const h = readHeadingFromMagAcc([mag.x, mag.y, mag.z], accVecRef.current);
+            if (h !== null) applyHeadingReading(h, 'مستشعر المغناطيس');
+          }
+        });
+        mag.start();
+        magSensorRef.current = mag;
+        startedAnySensor = true;
+      }
+    } catch {
+      // Optional engine unsupported
+    }
+
+    setLiveCompassActive(true);
+
+    if (!startedAnySensor) {
+      setCompassBlocked(true);
+      setCompassErrorMsg('هذا المتصفح لا يدعم قراءة بوصلة الهاتف. افتح التطبيق من متصفح الهاتف مباشرة (Chrome / Safari).');
+      return;
+    }
+
+    fallbackTimerRef.current = window.setTimeout(() => {
+      if (!gotLiveRef.current) {
+        setCompassBlocked(true);
+        setCompassErrorMsg(
+          isInIframe
+            ? 'المتصفح يمنع مستشعر البوصلة داخل نافذة المعاينة. اضغط "فتح خارج الإطار" لربط البوصلة مباشرة ببوصلة هاتفك.'
+            : 'لم تصل قراءة من مستشعر البوصلة بعد. تأكد من فتح الصفحة على هاتف مزوّد ببوصلة وحرّكه على شكل رقم 8 للمعايرة.'
+        );
+      }
+    }, 3000);
   };
 
+  // Automatically connect to phone hardware compass immediately when Dish Compass opens
   useEffect(() => {
+    if (tool === 'dish') {
+      void startLiveCompass(false);
+    } else {
+      stopLiveCompass();
+    }
     return () => {
-      const handler = orientationHandlerRef.current;
-      if (handler) {
-        window.removeEventListener('deviceorientationabsolute', handler as EventListener, true);
-        window.removeEventListener('deviceorientation', handler, true);
-      }
+      cleanupCompassSources();
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool]);
 
   // 2b. Universal Firmware Studio state (works with ANY receiver firmware)
   const [fwBytes, setFwBytes] = useState<Uint8Array | null>(null);
@@ -404,80 +717,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
       'editsat_menu_skin_palette.json'
     );
     notify('تم تصدير ألوان وإعدادات القائمة بنجاح.', 'success');
-  };
-
-  const sendChat = async () => {
-    const q = chatInput.trim();
-    if (!q || chatLoading) return;
-    setChatInput('');
-    const nextHist = [...messages, { role: 'user' as const, text: q }];
-    const assistantIndex = nextHist.length;
-    setMessages([...nextHist, { role: 'assistant', text: '' }]);
-    setChatLoading(true);
-    try {
-      const ctx = activeDataset
-        ? `${activeDataset.fileName} (${activeChannels.length} قناة · ${activeSatellites.length} قمر)`
-        : '';
-      const res = await fetch('/api/ai/assistant', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          question: q,
-          history: nextHist.slice(-8),
-          context: ctx,
-          stream: true,
-        }),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'تعذر الرد حالياً.');
-      }
-      const reader = res.body?.getReader();
-      if (!reader) {
-        const data = await res.json();
-        setMessages((prev) =>
-          prev.map((m, i) => (i === assistantIndex ? { ...m, text: String(data.reply || '') } : m))
-        );
-      } else {
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let fullText = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() ?? '';
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith('data:')) continue;
-            const raw = trimmed.slice(5).trim();
-            if (!raw) continue;
-            try {
-              const payload = JSON.parse(raw) as { delta?: string; error?: string; done?: boolean };
-              if (payload.error && !fullText) {
-                fullText = payload.error;
-              } else if (payload.delta) {
-                fullText += payload.delta;
-              }
-              setMessages((prev) =>
-                prev.map((m, i) => (i === assistantIndex ? { ...m, text: fullText } : m))
-              );
-              chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-            } catch {
-              // ignore partial chunk
-            }
-          }
-        }
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'تعذر الاتصال بالمساعد.';
-      setMessages((prev) =>
-        prev.map((m, i) => (i === assistantIndex ? { ...m, text: m.text || msg } : m))
-      );
-    } finally {
-      setChatLoading(false);
-    }
   };
 
   // 3. Dish Alignment Calculator + Multi-Satellite Right-Angle Compass
@@ -726,66 +965,14 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
         </div>
       )}
 
-      {/* 2. ChatGPT-style Streaming Assistant */}
+      {/* 2. ChatGPT / Copilot / Meta AI-style Streaming Assistant */}
       {tool === 'assistant' && (
-        <div className="rounded-2xl border border-[var(--sat-line)] bg-[var(--sat-surface)] overflow-hidden flex flex-col h-[calc(100dvh-235px)] sm:h-[calc(100dvh-205px)] min-h-[380px] max-h-[720px]">
-          <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3">
-            {messages.length === 0 && (
-              <div className="h-full flex flex-col items-center justify-center gap-2 text-[var(--sat-ink-muted)]">
-                <Sparkles className="w-7 h-7 text-[var(--sat-primary)]" />
-                <span className="text-sm font-bold text-[var(--sat-ink)]">اسأل أي شيء</span>
-              </div>
-            )}
-            {messages.map((m, i) => (
-              <div
-                key={i}
-                className={`group relative max-w-[88%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
-                  m.role === 'user'
-                    ? 'mr-auto bg-[var(--sat-primary)] text-white'
-                    : 'ml-auto bg-[var(--sat-surface-2)] text-[var(--sat-ink)] border border-[var(--sat-line)]'
-                }`}
-              >
-                {m.text || (chatLoading && m.role === 'assistant' ? '•••' : '')}
-                {m.role === 'assistant' && m.text && (
-                  <button
-                    type="button"
-                    aria-label="نسخ"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(m.text).catch(() => {});
-                      setCopiedIdx(i);
-                      window.setTimeout(() => setCopiedIdx(null), 1500);
-                    }}
-                    className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--sat-ink-muted)] hover:text-[var(--sat-primary)] cursor-pointer"
-                  >
-                    {copiedIdx === i ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                    <span>{copiedIdx === i ? 'تم النسخ' : 'نسخ'}</span>
-                  </button>
-                )}
-              </div>
-            ))}
-            <div ref={chatEndRef} />
-          </div>
-          <div className="p-2.5 border-t border-[var(--sat-line)] bg-[var(--sat-surface-2)] flex gap-2">
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') sendChat();
-              }}
-              placeholder="اكتب سؤالك..."
-              className="flex-1 px-3.5 py-2.5 min-h-[44px] rounded-xl border border-[var(--sat-line)] bg-[var(--sat-surface)] text-sm"
-            />
-            <button
-              type="button"
-              onClick={sendChat}
-              disabled={chatLoading || !chatInput.trim()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl bg-[var(--sat-primary)] text-white text-sm font-bold disabled:opacity-40 cursor-pointer"
-            >
-              {chatLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-            </button>
-          </div>
-        </div>
+        <AiAssistantChat
+          activeDataset={activeDataset}
+          activeSatellites={activeSatellites}
+          activeChannels={activeChannels}
+          notify={notify}
+        />
       )}
 
       {/* 2b. Universal Firmware Modification Studio */}
@@ -828,11 +1015,9 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               <ImageIcon className="w-4 h-4 text-[var(--sat-primary)]" />
               تغيير لوجو الإقلاع داخل السوفت مباشرة
             </h4>
-            {!fwAnalysis ? (
-              <p className="text-xs text-[var(--sat-ink-muted)]">ارفع ملف السوفت أولاً.</p>
-            ) : fwAnalysis.jpegSlots.length === 0 ? (
+            {!fwAnalysis ? null : fwAnalysis.jpegSlots.length === 0 ? (
               <p className="text-xs text-[var(--sat-accent)]">
-                هذا السوفت قد يكون مضغوطاً أو يستخدم صيغة لوجو خاصة (غير JPEG صريح). استخدم دليل الـ AI أدناه لطريقة فكه وتغيير اللوجو لأجهزته.
+                لا توجد شريحة JPEG ظاهرة في هذا الملف.
               </p>
             ) : (
               <div className="space-y-3">
@@ -975,9 +1160,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 {fwGuideText}
               </div>
             )}
-            <p className="text-[11px] text-[var(--sat-danger)]">
-              تحذير أمان: خذ نسخة احتياطية كاملة (Dump) من جهازك قبل تمرير أي سوفت معدّل، وتأكد دائماً من تطابق الهاردوير والمعالج.
-            </p>
           </div>
         </div>
       )}
@@ -991,18 +1173,16 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
               بوصلة توجيه الطبق
             </h3>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={toggleLiveCompass}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 border ${
-                  liveCompassActive
-                    ? 'bg-emerald-600 text-white border-emerald-600'
-                    : 'bg-[var(--sat-primary)] text-white border-[var(--sat-primary)]'
-                }`}
-              >
-                <Compass className={`w-3.5 h-3.5 ${liveCompassActive ? 'animate-spin' : ''}`} style={liveCompassActive ? { animationDuration: '6s' } : undefined} />
-                {liveCompassActive ? 'إيقاف البوصلة الحية' : 'تفعيل البوصلة الحية'}
-              </button>
+              {compassNeedsIosTap && (
+                <button
+                  type="button"
+                  onClick={() => void startLiveCompass(true)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 bg-[var(--sat-primary)] text-white"
+                >
+                  <Compass className="w-3.5 h-3.5" />
+                  <span>السماح بالبوصلة</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1039,30 +1219,64 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                 ? ((((dishAngles.azimuthNum - deviceHeading) % 360) + 540) % 360) - 180
                 : null;
             const isAligned = rawDiff !== null && Math.abs(rawDiff) <= 5;
-            const dialRotate = liveCompassActive && deviceHeading !== null ? -deviceHeading : 0;
+            const dialRotate = liveCompassActive && deviceHeading !== null ? -smoothDialRef.current : 0;
             return (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
               {/* Main Right-Angle SVG Compass plotting ALL satellites */}
               <div className="lg:col-span-7 flex flex-col items-center gap-2">
                 {liveCompassActive && (
-                  <div className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold tabular-nums border ${
-                    isAligned
-                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/40'
-                      : 'bg-[var(--sat-primary-soft)] text-[var(--sat-primary)] border-[var(--sat-primary)]/25'
-                  }`}>
-                    {deviceHeading === null
-                      ? 'حرّك الموبايل لمعايرة البوصلة...'
-                      : isAligned
-                      ? `متجه الآن نحو القمر ✓ (${deviceHeading.toFixed(0)}°)`
-                      : `اتجاه الموبايل: ${deviceHeading.toFixed(0)}° · لف ${rawDiff! > 0 ? 'يميناً' : 'يساراً'} ${Math.abs(rawDiff!).toFixed(0)}°`}
+                  <div className="w-full max-w-[360px] flex flex-col items-center gap-2">
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <div className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold tabular-nums border ${
+                        isAligned
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/40'
+                          : compassBlocked
+                          ? 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/35'
+                          : 'bg-[var(--sat-primary-soft)] text-[var(--sat-primary)] border-[var(--sat-primary)]/25'
+                      }`}>
+                        {deviceHeading === null
+                          ? compassBlocked
+                            ? 'بانتظار مستشعر الهاتف...'
+                            : 'حرّك هاتفك الآن لربط البوصلة...'
+                          : isAligned
+                          ? `متجه الآن نحو القمر ✓ (${deviceHeading.toFixed(0)}°)`
+                          : `اتجاه الهاتف: ${deviceHeading.toFixed(0)}° · لف ${rawDiff! > 0 ? 'يميناً' : 'يساراً'} ${Math.abs(rawDiff!).toFixed(0)}°`}
+                      </div>
+                      {compassSourceLabel && (
+                        <span className="px-2.5 py-1 rounded-lg text-[10px] font-bold border bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">
+                          {compassSourceLabel}
+                        </span>
+                      )}
+                    </div>
+                    {compassBlocked && compassErrorMsg && (
+                      <div className="w-full rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5 text-center space-y-2">
+                        <p className="text-[11px] font-semibold text-amber-900 dark:text-amber-200 leading-relaxed">
+                          {compassErrorMsg}
+                        </p>
+                        {isInIframe && typeof window !== 'undefined' && (
+                          <a
+                            href={window.location.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-lg text-[11px] font-extrabold bg-[var(--sat-primary)] text-white"
+                          >
+                            فتح خارج الإطار لتشغيل بوصلة الهاتف
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
-                <svg viewBox="0 0 360 360" className="w-full max-w-[360px] select-none">
+                <svg
+                  ref={compassSvgRef}
+                  viewBox="0 0 360 360"
+                  className="w-full max-w-[360px] select-none pointer-events-auto"
+                >
                   {/* Fixed phone forward marker at top when live compass is active */}
                   {liveCompassActive && (
                     <polygon points="180,2 172,14 188,14" fill={isAligned ? '#10B981' : 'var(--sat-danger)'} />
                   )}
-                  <g style={{ transform: `rotate(${dialRotate}deg)`, transformOrigin: '180px 180px', transition: 'transform 80ms linear' }}>
+                  <g transform={`rotate(${dialRotate.toFixed(1)} 180 180)`}>
                   {/* Outer compass housing */}
                   <circle cx="180" cy="180" r="160" fill="var(--sat-surface-2)" stroke={isAligned ? '#10B981' : 'var(--sat-border)'} strokeWidth={isAligned ? '3' : '2'} />
                   <circle cx="180" cy="180" r="132" fill="none" stroke="var(--sat-border)" strokeWidth="1" strokeDasharray="4 4" />
@@ -1321,9 +1535,6 @@ export const AiSuiteView: React.FC<AiSuiteViewProps> = ({
                   تعديل وتنزيل نسخة
                 </button>
               </div>
-              <p className="text-[11px] text-[var(--sat-danger)]">
-                تنبيه مهم: تعديل الـ ID يدوياً للمتخصصين فقط — تمرير ملف غير متطابق الهاردوير قد يتسبب في توقف الجهاز (لمبة حمراء).
-              </p>
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-[var(--sat-line)] p-6 text-center text-xs text-[var(--sat-ink-muted)]">

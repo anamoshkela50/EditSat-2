@@ -11,6 +11,7 @@ interface ArabizeViewProps {
   onRevertAll: () => void;
   notify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   isModal?: boolean;
+  inlineBar?: boolean;
   autoStart?: boolean;
   onClose?: () => void;
 }
@@ -25,7 +26,9 @@ interface AppliedRow {
   satelliteName: string;
 }
 
-const CHUNK_SIZE = 40;
+const CHUNK_SIZE = 250;
+const AI_BATCH_SIZE = 120;
+const AI_CONCURRENCY = 3;
 
 export const ArabizeView: React.FC<ArabizeViewProps> = ({
   channels,
@@ -35,6 +38,7 @@ export const ArabizeView: React.FC<ArabizeViewProps> = ({
   onRevertAll,
   notify,
   isModal = false,
+  inlineBar = false,
   autoStart = false,
   onClose,
 }) => {
@@ -46,8 +50,12 @@ export const ArabizeView: React.FC<ArabizeViewProps> = ({
   const [postMode, setPostMode] = useState<PostMode>('arabic_only');
   const [appliedRows, setAppliedRows] = useState<AppliedRow[] | null>(null);
   const [search, setSearch] = useState('');
-  const [showPopup, setShowPopup] = useState(false);
+  const [showList, setShowList] = useState(false);
   const autoStartedRef = useRef(false);
+
+  useEffect(() => {
+    setSatFilter(selectedSatId || 'all');
+  }, [selectedSatId]);
 
   const targetChannels = useMemo(() => {
     return channels.filter((c) => satFilter === 'all' || c.satelliteId === satFilter);
@@ -66,23 +74,61 @@ export const ArabizeView: React.FC<ArabizeViewProps> = ({
     setTranslatedCount(0);
 
     try {
-      // Collect unique Latin channel names for fast chunked AI enhancement (falls back cleanly offline)
-      const uniqueLatin = Array.from(
-        new Set(
-          targetChannels
-            .map((c) => (c.originalName || c.name).trim())
-            .filter((n) => /[A-Za-z]{2,}/.test(n))
-        )
-      );
+      // Phase 1: Instant local dictionary pass so users see channels Arabized immediately
+      const instantUpdates: Record<string, string> = {};
+      const rows: AppliedRow[] = [];
+      const unresolvedLatinSet = new Set<string>();
 
-      const aiMap: Record<string, string> = {};
-      if (navigator.onLine && uniqueLatin.length > 0) {
-        const aiBatches: string[][] = [];
-        for (let i = 0; i < Math.min(uniqueLatin.length, 200); i += 50) {
-          aiBatches.push(uniqueLatin.slice(i, i + 50));
+      for (let i = 0; i < targetChannels.length; i += CHUNK_SIZE) {
+        const slice = targetChannels.slice(i, i + CHUNK_SIZE);
+        for (const ch of slice) {
+          const baseOriginal = (ch.originalName || ch.name).trim();
+          const dictArabic = (arabizeWithDictionary(baseOriginal, 'egyptian') || '').trim();
+          if (dictArabic && dictArabic !== baseOriginal && !/[A-Za-z]{3,}/.test(dictArabic)) {
+            instantUpdates[ch.id] = dictArabic;
+            rows.push({
+              id: ch.id,
+              order: ch.order,
+              original: baseOriginal,
+              arabic: dictArabic,
+              satelliteName: ch.satelliteName,
+            });
+          } else if (/[A-Za-z]{2,}/.test(baseOriginal)) {
+            unresolvedLatinSet.add(baseOriginal);
+            if (dictArabic && dictArabic !== baseOriginal) {
+              instantUpdates[ch.id] = dictArabic;
+              rows.push({
+                id: ch.id,
+                order: ch.order,
+                original: baseOriginal,
+                arabic: dictArabic,
+                satelliteName: ch.satelliteName,
+              });
+            }
+          }
         }
-        await Promise.all(
-          aiBatches.map(async (batch) => {
+        setProgressDone(Math.min(i + slice.length, targetChannels.length));
+        setTranslatedCount(rows.length);
+        await new Promise((r) => window.requestAnimationFrame(() => r(undefined)));
+      }
+
+      if (Object.keys(instantUpdates).length > 0) {
+        onApplyNames(instantUpdates, `تعريب فوري (${Object.keys(instantUpdates).length} قناة)`);
+      }
+
+      // Phase 2: Fast parallel AI refinement for remaining English/mixed names
+      const unresolvedLatin = Array.from(unresolvedLatinSet).slice(0, 480);
+      const aiMap: Record<string, string> = {};
+      if (navigator.onLine && unresolvedLatin.length > 0) {
+        const batches: string[][] = [];
+        for (let i = 0; i < unresolvedLatin.length; i += AI_BATCH_SIZE) {
+          batches.push(unresolvedLatin.slice(i, i + AI_BATCH_SIZE));
+        }
+
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < batches.length) {
+            const batch = batches[cursor++];
             try {
               const res = await fetch('/api/ai/arabize', {
                 method: 'POST',
@@ -94,61 +140,53 @@ export const ArabizeView: React.FC<ArabizeViewProps> = ({
                 Object.assign(aiMap, (data.translations || {}) as Record<string, string>);
               }
             } catch {
-              // stay seamless with offline dictionary
+              // keep local dictionary result seamlessly
             }
-          })
+          }
+        };
+        await Promise.all(
+          Array.from({ length: Math.min(AI_CONCURRENCY, batches.length) }, () => worker())
         );
-      }
 
-      const updates: Record<string, string> = {};
-      const rows: AppliedRow[] = [];
-
-      // Process in smooth animated chunks so the user sees the moving bar & exact channel count
-      for (let i = 0; i < targetChannels.length; i += CHUNK_SIZE) {
-        const slice = targetChannels.slice(i, i + CHUNK_SIZE);
-        for (const ch of slice) {
+        const aiUpdates: Record<string, string> = {};
+        const rowMap = new Map<string, AppliedRow>(rows.map((r) => [r.id, r]));
+        for (const ch of targetChannels) {
           const baseOriginal = (ch.originalName || ch.name).trim();
-          const arabic = (
-            aiMap[baseOriginal] ||
-            aiMap[ch.name] ||
-            arabizeWithDictionary(baseOriginal, 'egyptian') ||
-            ''
-          ).trim();
-          if (arabic && arabic !== baseOriginal) {
-            updates[ch.id] = arabic;
-            rows.push({
+          const ar = (aiMap[baseOriginal] || aiMap[ch.name] || '').trim();
+          if (ar && ar !== baseOriginal) {
+            aiUpdates[ch.id] = ar;
+            rowMap.set(ch.id, {
               id: ch.id,
               order: ch.order,
               original: baseOriginal,
-              arabic,
+              arabic: ar,
               satelliteName: ch.satelliteName,
             });
           }
         }
-        setProgressDone(Math.min(i + slice.length, targetChannels.length));
-        setTranslatedCount(rows.length);
-        // Yield briefly to paint progress bar smoothly
-        await new Promise((r) => window.setTimeout(r, 18));
+        if (Object.keys(aiUpdates).length > 0) {
+          onApplyNames(aiUpdates, `تعريب ذكي (${Object.keys(aiUpdates).length} قناة)`);
+        }
+        rows.length = 0;
+        rows.push(...Array.from(rowMap.values()));
       }
+
+      setProgressDone(targetChannels.length);
+      setTranslatedCount(rows.length);
 
       if (rows.length === 0) {
         notify('القنوات معربة بالفعل.', 'info');
         return;
       }
 
-      onApplyNames(updates, `تعريب ذكي (${rows.length} قناة)`);
       setAppliedRows(rows);
       setPostMode('arabic_only');
-      if (!isModal) {
-        setShowPopup(true);
-      }
       notify(`تم تعريب ${rows.length} قناة بنجاح.`, 'success');
     } finally {
       setLoadingAi(false);
     }
-  }, [targetChannels, loadingAi, isModal, notify, onApplyNames]);
+  }, [targetChannels, loadingAi, notify, onApplyNames]);
 
-  // Auto-run immediately when opened as modal from the editor's "تعريب ذكي" button
   useEffect(() => {
     if (autoStart && !autoStartedRef.current && targetChannels.length > 0) {
       autoStartedRef.current = true;
@@ -191,6 +229,156 @@ export const ArabizeView: React.FC<ArabizeViewProps> = ({
   const progressPct =
     progressTotal > 0 ? Math.min(100, Math.round((progressDone / progressTotal) * 100)) : 0;
 
+  // Ultra-sleek inline Smart Arabization bar directly inside the editor screen (no modal!)
+  if (inlineBar) {
+    return (
+      <div className="rounded-xl border border-[var(--sat-primary)]/30 bg-[var(--sat-primary-soft)]/25 p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-extrabold text-[var(--sat-ink)] tabular-nums">
+            {loadingAi ? (
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--sat-primary)]" />
+            ) : (
+              <Sparkles className="w-4 h-4 text-[var(--sat-primary)]" />
+            )}
+            <span>
+              {loadingAi
+                ? `جارٍ التعريب الذكي: ${progressDone} / ${progressTotal}`
+                : appliedRows && appliedRows.length > 0
+                ? `تم تعريب ${appliedRows.length} قناة`
+                : 'تعريب ذكي'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {appliedRows && appliedRows.length > 0 && (
+              <>
+                <div className="inline-flex rounded-lg border border-[var(--sat-line)] overflow-hidden bg-[var(--sat-surface)]">
+                  {[
+                    { id: 'arabic_only' as const, label: 'العربية' },
+                    { id: 'both' as const, label: 'اللغتين' },
+                    { id: 'original_only' as const, label: 'الأصل' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleSwitchPostMode(opt.id)}
+                      className={`px-2.5 py-1 text-[11px] font-bold cursor-pointer whitespace-nowrap ${
+                        postMode === opt.id
+                          ? 'bg-[var(--sat-primary)] text-white'
+                          : 'text-[var(--sat-ink-muted)] hover:bg-[var(--sat-surface-2)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowList((v) => !v)}
+                  className="px-2.5 py-1 rounded-lg border border-[var(--sat-line)] bg-[var(--sat-surface)] text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                >
+                  {showList ? 'إخفاء القائمة' : 'عرض التعديلات'}
+                </button>
+              </>
+            )}
+            {modifiedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onRevertAll();
+                  setAppliedRows(null);
+                  setShowList(false);
+                  setTranslatedCount(0);
+                  setProgressDone(0);
+                  setProgressTotal(0);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--sat-line)] bg-[var(--sat-surface)] text-[11px] font-bold text-[var(--sat-accent)] cursor-pointer whitespace-nowrap"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                الأصل ({modifiedCount})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleSmartArabizeNow}
+              disabled={loadingAi || targetChannels.length === 0}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[var(--sat-primary)] text-white text-[11px] font-bold disabled:opacity-45 cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              إعادة
+            </button>
+            {onClose && (
+              <button
+                type="button"
+                aria-label="إغلاق"
+                onClick={onClose}
+                className="w-7 h-7 rounded-lg bg-[var(--sat-surface)] border border-[var(--sat-line)] flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(loadingAi || progressTotal > 0) && (
+          <div className="space-y-1">
+            <div className="w-full h-2.5 rounded-full bg-[var(--sat-surface)] overflow-hidden">
+              <div
+                className={`h-full rounded-full bg-gradient-to-l from-[var(--sat-primary)] to-emerald-500 transition-all duration-150 ${
+                  loadingAi ? 'animate-pulse' : ''
+                }`}
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] font-bold text-[var(--sat-ink-muted)] tabular-nums">
+              <span>{translatedCount} قناة معرّبة</span>
+              <span>{progressPct}%</span>
+            </div>
+          </div>
+        )}
+
+        {showList && appliedRows && appliedRows.length > 0 && (
+          <div className="rounded-xl border border-[var(--sat-line)] bg-[var(--sat-surface)] overflow-hidden">
+            <div className="px-2.5 py-2 border-b border-[var(--sat-line)] flex items-center gap-2">
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="بحث..."
+                className="flex-1 px-2.5 py-1 rounded-lg border border-[var(--sat-line)] bg-[var(--sat-surface-2)] text-xs"
+              />
+            </div>
+            <div className="max-h-56 overflow-y-auto divide-y divide-[var(--sat-line)]">
+              {visibleRows.slice(0, 300).map((row) => {
+                const shown =
+                  postMode === 'original_only'
+                    ? row.original
+                    : postMode === 'both'
+                    ? `${row.arabic} (${row.original})`
+                    : row.arabic;
+                return (
+                  <div key={row.id} className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs">
+                    <div className="min-w-0 flex-1 flex items-center gap-2">
+                      <span className="font-mono-data text-[var(--sat-ink-muted)] w-8 shrink-0">#{row.order}</span>
+                      <span className="font-bold text-[var(--sat-ink)] truncate">{shown}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRevertOne(row)}
+                      className="px-2 py-0.5 rounded border border-[var(--sat-line)] text-[11px] font-bold text-[var(--sat-accent)] shrink-0 cursor-pointer"
+                    >
+                      إرجاع
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const resultsContent = appliedRows && appliedRows.length > 0 && (
     <div className="rounded-2xl border border-emerald-500/35 bg-[var(--sat-surface)] overflow-hidden flex flex-col flex-1 min-h-0">
       <div className="p-3 bg-[var(--sat-surface-2)] border-b border-[var(--sat-line)] flex flex-wrap items-center justify-between gap-2">
@@ -227,16 +415,15 @@ export const ArabizeView: React.FC<ArabizeViewProps> = ({
             placeholder="بحث..."
             className="w-36 sm:w-44 px-3 py-1.5 rounded-lg border border-[var(--sat-line)] bg-[var(--sat-surface)] text-xs"
           />
-          <button
-            type="button"
-            onClick={() => {
-              setShowPopup(false);
-              onClose?.();
-            }}
-            className="px-3.5 py-1.5 rounded-lg bg-[var(--sat-primary)] text-white text-xs font-bold cursor-pointer"
-          >
-            تم
-          </button>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-1.5 rounded-lg bg-[var(--sat-primary)] text-white text-xs font-bold cursor-pointer"
+            >
+              تم
+            </button>
+          )}
         </div>
       </div>
 
@@ -298,7 +485,6 @@ export const ArabizeView: React.FC<ArabizeViewProps> = ({
               onClick={() => {
                 onRevertAll();
                 setAppliedRows(null);
-                setShowPopup(false);
                 setTranslatedCount(0);
                 setProgressDone(0);
                 setProgressTotal(0);
@@ -331,7 +517,7 @@ export const ArabizeView: React.FC<ArabizeViewProps> = ({
         </div>
       </div>
 
-      {/* Live Animated Progress Bar & Counter */}
+      {/* Live Inline Animated Progress Bar & Counter */}
       {(loadingAi || progressTotal > 0) && (
         <div className="rounded-2xl border border-[var(--sat-primary)]/25 bg-[var(--sat-surface)] p-4 space-y-2.5">
           <div className="flex items-center justify-between text-xs font-bold tabular-nums">
@@ -339,7 +525,7 @@ export const ArabizeView: React.FC<ArabizeViewProps> = ({
               {loadingAi && <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--sat-primary)]" />}
               {loadingAi
                 ? `جارٍ التعريب: ${progressDone} / ${progressTotal} قناة`
-                : `اكتمل الفحص: ${progressTotal} قناة`}
+                : `اكتمل: ${progressTotal} قناة`}
             </span>
             <span className="text-[var(--sat-primary)]">
               تم تعريب {translatedCount} قناة · {progressPct}%
@@ -356,37 +542,8 @@ export const ArabizeView: React.FC<ArabizeViewProps> = ({
         </div>
       )}
 
-      {/* Results rendered inline ONLY when already inside a popup modal */}
-      {isModal && resultsContent}
-
-      {/* Standalone mode: show results in a clean popup modal instead of cluttering the outer page */}
-      {!isModal && showPopup && appliedRows && appliedRows.length > 0 && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-5"
-          onClick={() => setShowPopup(false)}
-        >
-          <div
-            className="w-full max-w-4xl max-h-[86vh] flex flex-col sat-card rounded-3xl p-4 sm:p-5 shadow-2xl space-y-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-extrabold text-[var(--sat-ink)] flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[var(--sat-primary)]" />
-                نتيجة التعريب الذكي
-              </h3>
-              <button
-                type="button"
-                aria-label="إغلاق"
-                onClick={() => setShowPopup(false)}
-                className="min-h-[38px] min-w-[38px] rounded-xl bg-[var(--sat-surface-2)] flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            {resultsContent}
-          </div>
-        </div>
-      )}
+      {/* Results rendered inline directly in the same screen (never in a blocking popup!) */}
+      {resultsContent}
     </div>
   );
 };

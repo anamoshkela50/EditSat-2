@@ -26,6 +26,8 @@ interface SatellitesEncyclopediaViewProps {
   onAddFrequencyChannel: (item: FrequencyItem) => void;
   onFileSelected?: (file: File) => void;
   importing?: boolean;
+  encodingUsed?: string;
+  onOpenEncodingPreview?: () => void;
   isOwner: boolean;
   ownerUid?: string;
   focusWorkspaceKey?: number;
@@ -44,14 +46,14 @@ export const SatellitesEncyclopediaView: React.FC<SatellitesEncyclopediaViewProp
   onAddFrequencyChannel,
   onFileSelected,
   importing = false,
+  encodingUsed,
+  onOpenEncodingPreview,
   isOwner,
   ownerUid,
   focusWorkspaceKey = 0,
   notify,
 }) => {
-  const [subTab, setSubTab] = useState<'encyclopedia' | 'channel_freq' | 'workspace'>(
-    focusWorkspaceKey > 0 ? 'workspace' : 'encyclopedia'
-  );
+  const [subTab, setSubTab] = useState<'workspace' | 'encyclopedia' | 'channel_freq'>('workspace');
   useEffect(() => {
     if (focusWorkspaceKey > 0) setSubTab('workspace');
   }, [focusWorkspaceKey]);
@@ -109,9 +111,9 @@ export const SatellitesEncyclopediaView: React.FC<SatellitesEncyclopediaViewProp
   }, [activeEntry, tpTypeFilter]);
 
   const handleAiLookupSat = async () => {
-    const q = search.trim();
+    const q = search.trim() || activeEntry?.name || '';
     if (q.length < 2) {
-      notify('اكتب اسم القمر الصناعي (مثال: Nilesat أو Badr أو Eutelsat 16E).', 'info');
+      notify('اختر قمراً أو اكتب اسمه.', 'info');
       return;
     }
     setAiLoading(true);
@@ -125,16 +127,11 @@ export const SatellitesEncyclopediaView: React.FC<SatellitesEncyclopediaViewProp
       if (!res.ok) throw new Error(data.error || 'تعذر جلب ترددات القمر.');
       const tps = Array.isArray(data.transponders) ? data.transponders : [];
       if (tps.length === 0) {
-        notify('لم تُرجع الخدمة ترددات لهذا القمر حالياً.', 'info');
+        notify('تعذّر جلب ترددات إضافية حالياً — حاول مرة أخرى.', 'info');
         return;
       }
-      const generated: SatelliteEncyclopediaEntry = {
-        id: `sat_ai_${Date.now().toString(36)}`,
-        name: String(data.name || q),
-        orbitalPosition: String(data.orbitalPosition || ''),
-        coverage: String(data.coverage || ''),
-        updatedDate: String(data.updatedDate || new Date().toISOString().slice(0, 10)),
-        transponders: tps.map((tp: Record<string, unknown>) => ({
+      const mappedTps = tps
+        .map((tp: Record<string, unknown>) => ({
           frequency: String(tp.frequency || '').replace(/[^\d]/g, ''),
           polar: (String(tp.polar || 'H').toUpperCase().startsWith('V') ? 'V' : 'H') as 'H' | 'V',
           symbolRate: String(tp.symbolRate || '27500').replace(/[^\d]/g, '') || '27500',
@@ -142,12 +139,53 @@ export const SatellitesEncyclopediaView: React.FC<SatellitesEncyclopediaViewProp
           category: String(tp.category || 'عامة'),
           status: (String(tp.status || 'نشط') === 'قديم' ? 'قديم' : 'نشط') as 'نشط' | 'قديم',
           channels: Array.isArray(tp.channels) ? tp.channels.map(String) : [],
-        })),
-      };
-      setEntries((prev) => [generated, ...prev]);
-      setSelectedId(generated.id);
-      setTpTypeFilter('الكل');
-      notify(`تم جلب ${generated.transponders.length} تردد للقمر ${generated.name}.`, 'success');
+        }))
+        .filter((tp: { frequency: string }) => tp.frequency.length >= 4);
+
+      const qLow = q.toLowerCase();
+      const targetMatch = entries.find(
+        (e) =>
+          (activeEntry && e.id === activeEntry.id && (!search.trim() || e.name.toLowerCase().includes(qLow))) ||
+          e.name.toLowerCase() === qLow ||
+          (e.arabicName && e.arabicName.toLowerCase() === qLow) ||
+          (data.name && e.name.toLowerCase().includes(String(data.name).toLowerCase().split(' ')[0]))
+      );
+
+      if (targetMatch) {
+        const seen = new Set<string>();
+        const merged = [...targetMatch.transponders, ...mappedTps].filter((tp) => {
+          const key = `${tp.frequency}-${tp.polar}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        const addedCount = merged.length - targetMatch.transponders.length;
+        const updatedDate = String(data.updatedDate || new Date().toISOString().slice(0, 10));
+        setEntries((prev) =>
+          prev.map((e) => (e.id === targetMatch.id ? { ...e, transponders: merged, updatedDate } : e))
+        );
+        setSelectedId(targetMatch.id);
+        setTpTypeFilter('الكل');
+        notify(
+          addedCount > 0
+            ? `تمت إضافة ${addedCount} تردد جديد للقمر ${targetMatch.arabicName || targetMatch.name} (الإجمالي ${merged.length}).`
+            : `جميع الترددات (${merged.length}) محدّثة بالفعل.`,
+          'success'
+        );
+      } else {
+        const generated: SatelliteEncyclopediaEntry = {
+          id: `sat_ai_${Date.now().toString(36)}`,
+          name: String(data.name || q),
+          orbitalPosition: String(data.orbitalPosition || ''),
+          coverage: String(data.coverage || ''),
+          updatedDate: String(data.updatedDate || new Date().toISOString().slice(0, 10)),
+          transponders: mappedTps,
+        };
+        setEntries((prev) => [generated, ...prev]);
+        setSelectedId(generated.id);
+        setTpTypeFilter('الكل');
+        notify(`تم جلب ${generated.transponders.length} تردد للقمر ${generated.name}.`, 'success');
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'فشل جلب ترددات القمر.', 'error');
     } finally {
@@ -225,21 +263,21 @@ export const SatellitesEncyclopediaView: React.FC<SatellitesEncyclopediaViewProp
         </div>
       </div>
 
-      {/* Sub-navigation */}
+      {/* Sub-navigation (current file satellites first and default) */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
         {[
+          { id: 'workspace' as const, label: `أقمار الملف الحالي (${fileSatellites.length})` },
           { id: 'encyclopedia' as const, label: 'موسوعة الأقمار والترددات' },
           { id: 'channel_freq' as const, label: 'بحث تردد قناة مباشر' },
-          { id: 'workspace' as const, label: `أقمار الملف الحالي (${fileSatellites.length})` },
         ].map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setSubTab(t.id)}
-            className={`px-4 py-2.5 min-h-[44px] rounded-xl border text-sm font-semibold cursor-pointer whitespace-nowrap ${
+            className={`px-4 py-2.5 min-h-[44px] rounded-xl border text-sm font-bold cursor-pointer whitespace-nowrap transition ${
               subTab === t.id
                 ? 'border-[var(--sat-primary)] bg-[var(--sat-primary-soft)] text-[var(--sat-primary)]'
-                : 'border-[var(--sat-line)] bg-[var(--sat-surface)] text-[var(--sat-ink-muted)]'
+                : 'border-[var(--sat-line)] bg-[var(--sat-surface)] text-[var(--sat-ink-muted)] hover:border-[var(--sat-primary)]/40'
             }`}
           >
             {t.label}
@@ -252,6 +290,8 @@ export const SatellitesEncyclopediaView: React.FC<SatellitesEncyclopediaViewProp
           satellites={fileSatellites}
           channels={fileChannels}
           enableArabize={enableArabize}
+          encodingUsed={encodingUsed}
+          onOpenEncodingPreview={onOpenEncodingPreview}
           onEnterSatellite={onOpenSatelliteChannels}
           onAddSatellite={onAddFileSatellite}
           onUpdateSatellite={onUpdateFileSatellite}

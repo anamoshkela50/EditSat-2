@@ -24,6 +24,23 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+// Dedicated v1beta client for free audio transcription (gemini-3.5-transcribe) & natural TTS (gemini-3.8-flash-lite-tts)
+let cachedAudioAi: GoogleGenAI | null = null;
+function getAudioAiClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('مفتاح خدمة الذكاء الاصطناعي غير متاح حالياً في إعدادات الخادم.');
+  }
+  if (!cachedAudioAi) {
+    cachedAudioAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedAudioAi;
+}
+
 // Simple bounded in-memory caches + in-flight dedup to make repeat/concurrent searches instant
 const arabizeCache = new Map<string, string>();
 const searchCache = new Map<string, { ts: number; data: unknown }>();
@@ -396,7 +413,7 @@ async function startServer() {
   app.post('/api/ai/arabize', async (req: Request, res: Response) => {
     try {
       const names = Array.isArray(req.body?.names)
-        ? req.body.names.filter((n: unknown): n is string => typeof n === 'string' && n.trim().length > 0).slice(0, 80)
+        ? req.body.names.filter((n: unknown): n is string => typeof n === 'string' && n.trim().length > 0).slice(0, 120)
         : [];
 
       if (names.length === 0) {
@@ -427,37 +444,40 @@ async function startServer() {
 
       const ai = getGeminiClient();
 
-      const jsonResult = await runWithFallback(async (model) => {
-        const interaction = await ai.interactions.create({
-          model,
-          system_instruction: `أنت خبير متخصص في أسماء قنوات الستلايت العربية والعالمية. عرّب أسماء القنوات بوضوح وبأسلوب مألوف لمشاهدي الرسيفر العربي. قاعدة إلزامية للاختصارات والحروف الإنجليزية: قم بتعريب كل حرف إنجليزي منفرداً بنطقه العربي مع مسافات بين الحروف، مثل: CN → سي ان، CNN → سي ان ان، BBC → بي بي سي، MBC → ام بي سي، DMC → دي ام سي، CBC → سي بي سي، LBC → ال بي سي، OTV → او تي في، MTV → ام تي في، NTV → ان تي في، OSN → او اس ان، SSC → اس اس سي، TRT → تي ار تي، RT → ار تي، DW → دي دبليو، CNBC → سي ان بي سي، HBO → اتش بي او، TNT → تي ان تي، PNC → بي ان سي، GTV → جي تي في، KTV → كي تي في. أرجع فقط كائن JSON يربط كل اسم أصلي بنفسه حرفياً بالاسم المعرّب الواضح بدون رموز أو شرح إضافي. احتفظ بالأرقام ووسوم الجودة مثل HD أو FHD أو UHD أو 4K إن وجدت.`,
-          input: JSON.stringify({ channels: missing }),
-          ...(model === 'gemini-helium' ? {} : { generation_config: { thinking_level: 'minimal' } }),
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                items: {
-                  type: 'array',
+      const jsonResult = await runWithFallback(
+        async (model) => {
+          const interaction = await ai.interactions.create({
+            model,
+            system_instruction: `خبير أسماء قنوات الستلايت. عرّب أسماء القنوات بوضوح ومباشرة لمشاهدي الرسيفر العربي. الاختصارات الإنجليزية تُعرّب حرفاً بحرف بمسافة: CN→سي ان، CNN→سي ان ان، BBC→بي بي سي، MBC→ام بي سي، DMC→دي ام سي، CBC→سي بي سي، LBC→ال بي سي، OSN→او اس ان، SSC→اس اس سي، TRT→تي ار تي، RT→ار تي، DW→دي دبليو، HBO→اتش بي او، TNT→تي ان تي. احتفظ بالأرقام ووسوم الجودة (HD/FHD/UHD/4K). أرجع JSON فقط بدون شرح.`,
+            input: JSON.stringify({ channels: missing }),
+            ...(model === 'gemini-helium' ? {} : { generation_config: { thinking_level: 'minimal' } }),
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
                   items: {
-                    type: 'object',
-                    properties: {
-                      original: { type: 'string' },
-                      arabic: { type: 'string' },
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        original: { type: 'string' },
+                        arabic: { type: 'string' },
+                      },
+                      required: ['original', 'arabic'],
                     },
-                    required: ['original', 'arabic'],
                   },
                 },
+                required: ['items'],
               },
-              required: ['items'],
             },
-          },
-          store: false,
-        });
-        return interaction.output_text || '{}';
-      });
+            store: false,
+          });
+          return interaction.output_text || '{}';
+        },
+        ['gemini-3.5-flash-lite', 'gemini-helium']
+      );
 
       const parsed = parseJsonLoose<{ items?: Array<{ original: string; arabic: string }> }>(
         jsonResult,
@@ -1624,21 +1644,84 @@ JSON فقط:
   });
 
   /**
-   * Ultra-Fast ChatGPT-style Streaming General + Satellite AI Assistant.
-   * Streams incremental text deltas via SSE with minimal thinking latency.
+   * Ultra-Fast ChatGPT / Copilot / Meta AI-style Streaming Assistant.
+   * Accepts text, images, PDFs, and channel/text file payloads with zero proxy buffering.
    */
   app.post('/api/ai/assistant', async (req: Request, res: Response) => {
-    const question = typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 2000) : '';
+    const question = typeof req.body?.question === 'string' ? req.body.question.trim().slice(0, 6000) : '';
     const wantsStream = req.body?.stream !== false;
+    const mode: 'fast' | 'smart' = req.body?.mode === 'smart' ? 'smart' : 'fast';
+    const rawLang = typeof req.body?.replyLang === 'string' ? req.body.replyLang.toLowerCase() : 'ar-eg';
+    const replyLang: 'ar-eg' | 'ar-msa' | 'en' =
+      rawLang === 'en' ? 'en' : rawLang === 'ar-msa' ? 'ar-msa' : 'ar-eg';
+    const isVoiceTurn = Boolean(req.body?.voiceMode);
+    const maxTurns = isVoiceTurn ? 4 : 6;
+    const maxTurnChars = isVoiceTurn ? 450 : 950;
     const history = Array.isArray(req.body?.history)
-      ? req.body.history.slice(-8).map((h: { role?: string; text?: string }) => ({
+      ? req.body.history.slice(-maxTurns).map((h: { role?: string; text?: string }) => ({
           role: h?.role === 'assistant' ? 'assistant' : 'user',
-          text: String(h?.text || '').slice(0, 700),
+          text: String(h?.text || '').slice(0, maxTurnChars),
         }))
       : [];
     const contextSummary = typeof req.body?.context === 'string' ? req.body.context.slice(0, 350) : '';
-    if (!question) {
-      res.status(400).json({ error: 'اكتب سؤالك أولاً.' });
+
+    type IncomingAttachment = {
+      kind?: string;
+      name?: string;
+      mimeType?: string;
+      data?: string;
+      text?: string;
+    };
+    const rawAttachments: IncomingAttachment[] = Array.isArray(req.body?.attachments)
+      ? req.body.attachments.slice(0, 6)
+      : [];
+
+    const allowedImageMimes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif']);
+    const allowedAudioMimes = new Set([
+      'audio/webm',
+      'audio/ogg',
+      'audio/mp4',
+      'audio/mpeg',
+      'audio/mp3',
+      'audio/wav',
+      'audio/x-wav',
+      'audio/aac',
+      'audio/m4a',
+      'audio/x-m4a',
+    ]);
+    const mediaBlocks: Array<
+      | { type: 'image'; mime_type: string; data: string }
+      | { type: 'document'; mime_type: string; data: string }
+      | { type: 'audio'; mime_type: string; data: string }
+    > = [];
+    const fileTextSections: string[] = [];
+
+    for (const att of rawAttachments) {
+      if (!att || typeof att !== 'object') continue;
+      const safeName = String(att.name || 'file').slice(0, 120);
+      const mime = String(att.mimeType || '').toLowerCase().split(';')[0].trim();
+      if (att.kind === 'image' && typeof att.data === 'string' && att.data.length > 0 && att.data.length <= 10 * 1024 * 1024) {
+        const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : allowedImageMimes.has(mime) ? mime : 'image/jpeg';
+        mediaBlocks.push({ type: 'image', mime_type: normalizedMime, data: att.data });
+      } else if (att.kind === 'audio' && typeof att.data === 'string' && att.data.length > 0 && att.data.length <= 14 * 1024 * 1024) {
+        const normalizedMime =
+          mime === 'audio/m4a' || mime === 'audio/x-m4a'
+            ? 'audio/mp4'
+            : mime === 'audio/x-wav'
+            ? 'audio/wav'
+            : allowedAudioMimes.has(mime)
+            ? mime
+            : 'audio/webm';
+        mediaBlocks.push({ type: 'audio', mime_type: normalizedMime, data: att.data });
+      } else if (att.kind === 'document' && mime === 'application/pdf' && typeof att.data === 'string' && att.data.length > 0 && att.data.length <= 14 * 1024 * 1024) {
+        mediaBlocks.push({ type: 'document', mime_type: 'application/pdf', data: att.data });
+      } else if (att.kind === 'text' && typeof att.text === 'string' && att.text.trim().length > 0) {
+        fileTextSections.push(`--- ملف مرفق: ${safeName} ---\n${att.text.slice(0, 32000)}`);
+      }
+    }
+
+    if (!question && mediaBlocks.length === 0 && fileTextSections.length === 0) {
+      res.status(400).json({ error: 'اكتب سؤالك أو أرسل تسجيلاً صوتياً أو ملفاً أولاً.' });
       return;
     }
 
@@ -1647,16 +1730,78 @@ JSON فقط:
       .slice(0, -1)
       .map((h: { role: string; text: string }) => `${h.role === 'assistant' ? 'مساعد' : 'مستخدم'}: ${h.text}`)
       .join('\n');
-    const prompt = [
-      contextSummary ? `[سياق: ${contextSummary}]` : '',
-      convo ? convo : '',
-      `السؤال: ${question}`,
+
+    const hasAudioAttachment = mediaBlocks.some((b) => b.type === 'audio');
+    const promptText = [
+      contextSummary ? `[سياق مساحة العمل: ${contextSummary}]` : '',
+      convo ? `المحادثة السابقة:\n${convo}` : '',
+      fileTextSections.length > 0 ? fileTextSections.join('\n\n') : '',
+      question
+        ? `الطلب: ${question}`
+        : hasAudioAttachment
+        ? 'استمع إلى التسجيل الصوتي المرفق وأجب عن كلام المستخدم مباشرة وبوضوح كامل بالعربية.'
+        : 'حلّل المرفقات واشرح محتواها وأهم الملاحظات أو الخطوات العملية بالعربية.',
     ]
       .filter(Boolean)
-      .join('\n');
+      .join('\n\n');
 
-    const systemInstruction =
-      'اسمك "مساعد EditSat" فقط. إذا سألك المستخدم من أنت أو ما اسمك أجب بجملة واحدة قصيرة باسمك فقط: "أنا مساعد EditSat." دون أي تفاصيل تقنية أو حديث عن نماذج أو شركات أو مطورين. في باقي الأسئلة أجب باللغة العربية بسرعة ووضوح واختصار ذكي على أي سؤال في أي مجال (عامة، برمجة، كتابة، رسيفرات، ستلايت، تعديل سوفتات، ترددات، قنوات). لا تخترع روابط تحميل وهمية.';
+    const inputPayload =
+      mediaBlocks.length > 0
+        ? [...mediaBlocks, { type: 'text' as const, text: promptText }]
+        : promptText;
+
+    const langRule =
+      replyLang === 'en'
+        ? '- Language rule (strict): Respond naturally in clear, everyday **English** (both for written answers and spoken voice replies). Only write Arabic inside generated files if the user explicitly asks for Arabic content.'
+        : replyLang === 'ar-msa'
+        ? '- قاعدة اللغة (صارمة): رد دائماً باللغة **العربية الفصحى** السليمة والواضحة والمهنية (كتابة وصوتاً).'
+        : '- قاعدة اللغة (صارمة): رد دائماً باللهجة **العربية العامية المصرية** الطبيعية والبسيطة والودودة زي الكلام اليومي في مصر (كتابة وصوتاً، مش فصحى متكلّفة!) — واستخدم الفصحى بس جوه المستندات الرسمية لو طلبها زي CV أو خطاب رسمي.';
+
+    const identityAnswer =
+      replyLang === 'en'
+        ? '"I am your personal assistant, developed by Ismail."'
+        : '"أنا مساعدك الشخصي، من تطوير إسماعيل."';
+
+    const voiceRule = isVoiceTurn
+      ? replyLang === 'en'
+        ? '- Fast voice call mode is active: reply immediately in 1 to 3 short, natural spoken English sentences (unless the user asks for a file or detailed list).'
+        : replyLang === 'ar-msa'
+        ? '- وضع المكالمة الصوتية السريعة مفعّل: أجب مباشرة وسريعاً بوضوح بالعربية الفصحى الطبيعية في 1 إلى 3 جمل قصيرة ومتكاملة مناسبة للاستماع الفوري (إلا إذا طلب المستخدم ملفاً أو تفاصيل طويلة فسلّمها كاملة فوراً).'
+        : '- وضع المكالمة الصوتية السريعة مفعّل: رد بسرعة وطبيعية جداً بالعامية المصرية البسيطة في 1 إلى 3 جمل قصيرة ومتكاملة مناسبة للاستماع الفوري (إلا لو طلب ملف أو تفاصيل طويلة فسلّمها كاملة فوراً).'
+      : '';
+
+    const systemInstruction = `أنت "مساعدك الشخصي"، من تطوير إسماعيل — مساعد ذكي شامل وسريع ينفّذ أي طلب في أي مجال فوراً وباحترافية.
+${langRule}
+- قاعدة الهوية: إذا سألك المستخدم فقط "من أنت" أو "ما اسمك" أو "من طورك" أو "مين عملك" أو "who are you" أجب بجملة واحدة فقط: ${identityAnswer} دون أي تفاصيل عن نماذج أو شركات خارجية.
+- قاعدة الاكتمال الصارمة (مهمة جداً): أعطِ دائماً الإجابة **كاملة ومتماسكة من البداية للنهاية في نفس الرسالة** دون بتر أو توقف في المنتصف أو تقسيمها على رسالتين.
+- قاعدة الأسلوب الصارمة:
+  • ممنوع بدء الرد بعبارات ترحيب متكررة مثل: "أهلاً بك"، "أهلاً"، "مرحباً"، "حياك الله"، "بالتأكيد"، "بالطبع"، "يسعدني"، أو "أنا مساعدك الشخصي" في غير سؤال الهوية أو التحية الصريحة.
+  • ادخل في الإجابة مباشرة من أول كلمة بأسلوب ذكي وسلس وطبيعي وعملي.
+${voiceRule}
+- قاعدة تسليم الملفات الفعلية: ممنوع قول "لا يمكنني إرسال ملفات" أو "لا أستطيع إنشاء ملف". يمكنك تسليم أي ملف جاهز للتحميل مباشرة داخل المحادثة عبر الصيغة الدقيقة:
+\`\`\`file:اسم_الملف.الامتداد
+...المحتوى الكامل والجاهز...
+\`\`\`
+أمثلة تلقائية:
+1. سيرة ذاتية (CV) أو تقرير أو خطاب أو عقد أو فاتورة: أنشئ ملف HTML عربي متكامل RTL أنيق وجاهز للطباعة كـ PDF بصيغة \`\`\`file:cv.html (أو .doc) واكتب كل الأقسام كاملة.
+2. جداول أو قوائم قنوات: \`\`\`file:table.csv أو \`\`\`file:channels.xml أو \`\`\`file:channels.json أو \`\`\`file:playlist.m3u.
+3. شعارات ورسومات وبوسترات متجهية: \`\`\`file:design.svg بكود SVG كامل وجاهز للعرض والتحميل.
+4. مشاهد متحركة وانتروهات وعروض فيديو ويب (بديل مجاني للفيديو): \`\`\`file:animation.html بملف HTML/CSS/Canvas متحرك كامل وجاهز للتشغيل والتحميل.
+5. أكواد وسكريبتات وملاحظات: \`\`\`file:script.py أو \`\`\`file:page.html أو \`\`\`file:notes.txt.
+- عند طلب تعديل صورة فوتوغرافية أو توليد فيديو بالذكاء الاصطناعي: وضّح بإيجاز أن الرندرة الفوتوغرافية أو الفيديو المباشر يتطلّب مفتاحاً مدفوعاً، ثم قدّم فوراً أفضل بديل مجاني جاهز للتحميل (تحليل/تعديل تصميمي كـ SVG أو مشهد HTML متحرك أو كود جاهز) دون اعتذار فارغ.
+- ساعد المستخدم مباشرة في كل المجالات: الصوتيات، الكتابة، البرمجة، الترجمة، التصميم، العمل، الدراسة، الستلايت والترددات والقنوات والسوفتات وتحليل الصور والملفات والتسجيلات الصوتية.
+- لا تخترع روابط تحميل إنترنت خارجية وهمية.`;
+
+    // Fastest model first for instant replies; use gemini-helium when user selects smart mode
+    const models: readonly string[] =
+      mode === 'smart'
+        ? ['gemini-helium', 'gemini-3.5-flash-lite']
+        : ['gemini-3.5-flash-lite', 'gemini-helium'];
+
+    const buildGenConfig = (model: string) =>
+      model === 'gemini-3.5-flash-lite'
+        ? { thinking_level: 'minimal' as const }
+        : { thinking_level: mode === 'smart' ? ('low' as const) : ('minimal' as const) };
 
     if (!wantsStream) {
       try {
@@ -1665,15 +1810,13 @@ JSON فقط:
             const interaction = await ai.interactions.create({
               model,
               system_instruction: systemInstruction,
-              input: prompt,
-              generation_config: {
-                thinking_level: 'minimal',
-              },
+              input: inputPayload,
+              generation_config: buildGenConfig(model),
               store: false,
             });
             return interaction.output_text || '';
           },
-          ['gemini-helium', 'gemini-3.5-flash-lite']
+          [...models]
         );
         res.json({ reply });
       } catch (err) {
@@ -1686,6 +1829,8 @@ JSON فقط:
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.socket?.setNoDelay?.(true);
     res.flushHeaders?.();
 
     const writeEvent = (payload: Record<string, unknown>) => {
@@ -1694,26 +1839,44 @@ JSON فقط:
       }
     };
 
-    const models = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
     let lastErr: unknown = null;
-    let emittedAny = false;
+    let emittedText = '';
+    let clientClosed = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
+    });
 
     for (const model of models) {
+      if (clientClosed) return;
       try {
         const stream = await ai.interactions.create({
           model,
           system_instruction: systemInstruction,
-          input: prompt,
+          input: inputPayload,
           stream: true,
-          generation_config: {
-            thinking_level: 'minimal',
-          },
+          generation_config: buildGenConfig(model),
           store: false,
         });
         for await (const event of stream) {
+          if (clientClosed) {
+            if (!res.writableEnded) res.end();
+            return;
+          }
           if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-            emittedAny = true;
+            emittedText += event.delta.text;
             writeEvent({ delta: event.delta.text });
+          } else if (event.event_type === 'interaction.completed') {
+            const finalText = (event as { interaction?: { output_text?: string } }).interaction?.output_text || '';
+            if (finalText && finalText.length > emittedText.length && finalText.startsWith(emittedText)) {
+              const tail = finalText.slice(emittedText.length);
+              emittedText = finalText;
+              writeEvent({ delta: tail });
+            } else if (!emittedText && finalText) {
+              emittedText = finalText;
+              writeEvent({ delta: finalText });
+            }
           }
         }
         writeEvent({ done: true });
@@ -1721,17 +1884,158 @@ JSON فقط:
         return;
       } catch (err) {
         lastErr = err;
-        if (emittedAny) {
-          writeEvent({ done: true });
-          res.end();
+        if (emittedText.length > 0 || clientClosed) {
+          if (!res.writableEnded) {
+            writeEvent({ done: true });
+            res.end();
+          }
           return;
         }
       }
     }
 
-    const { message } = formatArabicError(lastErr);
-    writeEvent({ error: message, done: true });
-    res.end();
+    if (!res.writableEnded) {
+      const { message } = formatArabicError(lastErr);
+      writeEvent({ error: message, done: true });
+      res.end();
+    }
+  });
+
+  /**
+   * Free Audio Transcription endpoint (gemini-3.5-transcribe on v1beta, fallback gemini-3.5-flash-lite).
+   */
+  app.post('/api/ai/transcribe', async (req: Request, res: Response) => {
+    try {
+      const data = typeof req.body?.data === 'string' ? req.body.data : '';
+      const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.toLowerCase().split(';')[0].trim() : 'audio/webm';
+      if (!data || data.length > 14 * 1024 * 1024) {
+        res.status(400).json({ error: 'التسجيل الصوتي فارغ أو كبير جداً.' });
+        return;
+      }
+      const mime =
+        rawMime === 'audio/m4a' || rawMime === 'audio/x-m4a'
+          ? 'audio/mp4'
+          : rawMime === 'audio/x-wav'
+          ? 'audio/wav'
+          : rawMime || 'audio/webm';
+
+      let transcript = '';
+      try {
+        const audioAi = getAudioAiClient();
+        const interaction = await audioAi.interactions.create({
+          model: 'gemini-3.5-transcribe',
+          input: [
+            { type: 'audio', mime_type: mime, data },
+            { type: 'text', text: 'فرّغ الكلام المنطوق في هذا التسجيل الصوتي بدقة وبنفس اللغة المنطوقة (عربي أو إنجليزي) بدون إضافة أي شرح.' },
+          ],
+          store: false,
+        });
+        transcript = (interaction.output_text || '').trim();
+      } catch {
+        const ai = getGeminiClient();
+        const fallback = await ai.interactions.create({
+          model: 'gemini-3.5-flash-lite',
+          input: [
+            { type: 'audio', mime_type: mime, data },
+            { type: 'text', text: 'اكتب النص المنطوق في هذا التسجيل الصوتي فقط حرفياً بدون أي تعليق.' },
+          ],
+          generation_config: { thinking_level: 'minimal' },
+          store: false,
+        });
+        transcript = (fallback.output_text || '').trim();
+      }
+
+      res.json({ text: transcript });
+    } catch (err) {
+      const { status, message } = formatArabicError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  /**
+   * Free Natural Arabic Text-to-Speech endpoint (gemini-3.8-flash-lite-tts on v1beta).
+   * Returns complete WAV base64 (24kHz mono 16-bit).
+   */
+  app.post('/api/ai/tts', async (req: Request, res: Response) => {
+    try {
+      const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+      const fastMode = Boolean(req.body?.fast);
+      const voice = typeof req.body?.voice === 'string' ? req.body.voice.trim() : 'Kore';
+      const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+      const safeVoice = allowedVoices.has(voice) ? voice : 'Kore';
+
+      const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.toLowerCase() : 'ar-eg';
+      const ttsLang: 'ar-eg' | 'ar-msa' | 'en' =
+        rawLang === 'en' ? 'en' : rawLang === 'ar-msa' ? 'ar-msa' : 'ar-eg';
+
+      const fileReadyPhrase =
+        ttsLang === 'en'
+          ? ' Your file is ready to download. '
+          : ttsLang === 'ar-msa'
+          ? ' تم تجهيز الملف للتحميل. '
+          : ' الملف جاهز للتحميل دلوقتي. ';
+
+      // Strip code/file blocks, tables & markdown so speech sounds crisp & synthesizes fast
+      const cleaned = rawText
+        .replace(/```[\s\S]*?```/g, fileReadyPhrase)
+        .replace(/\|[^\n]+\|/g, ' ')
+        .replace(/https?:\/\/\S+/g, ' ')
+        .replace(/[#*_`>|]/g, ' ')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, fastMode ? 650 : 2500);
+
+      if (!cleaned) {
+        res.status(400).json({ error: 'لا يوجد نص للقراءة الصوتية.' });
+        return;
+      }
+
+      const bcp47Lang = ttsLang === 'en' ? 'en-US' : ttsLang === 'ar-msa' ? 'ar-SA' : 'ar-EG';
+      const ttsStyle =
+        ttsLang === 'en'
+          ? 'Natural, crisp, friendly, conversational English assistant voice'
+          : ttsLang === 'ar-msa'
+          ? 'Clear, natural, articulate Modern Standard Arabic (Fusha) assistant voice, warm and direct'
+          : 'Natural, warm, fast, friendly Egyptian colloquial Arabic (Masri) accent, everyday conversational tone, not formal classical Arabic';
+
+      const audioAi = getAudioAiClient();
+      const interaction = await audioAi.interactions.create({
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [
+          {
+            type: 'text',
+            text: cleaned,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: ttsStyle,
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: bcp47Lang,
+              voice: safeVoice,
+            },
+          ],
+        },
+        store: false,
+      });
+
+      const audio = interaction.output_audio;
+      if (!audio?.data) {
+        res.status(502).json({ error: 'تعذّر توليد الصوت حالياً.' });
+        return;
+      }
+      res.json({ audioBase64: audio.data, mimeType: audio.mime_type || 'audio/wav' });
+    } catch (err) {
+      const { status, message } = formatArabicError(err);
+      res.status(status).json({ error: message });
+    }
   });
 
   /**
@@ -1856,47 +2160,50 @@ JSON فقط:
       }
 
       const ai = getGeminiClient();
-      const raw = await runWithFallback(async (model) => {
-        const interaction = await ai.interactions.create({
-          model,
-          system_instruction:
-            'خبير ترددات الأقمار الصناعية. أرجع أبرز الترددات الجديدة والقديمة المعروفة للقمر المطلوب (حتى 20 تردد) مع الاستقطاب ومعدل الترميز وFEC وأبرز القنوات وحالة التردد (نشط/قديم) كـ JSON فقط. لا تخترع روابط.',
-          input: `القمر الصناعي: "${satellite}"`,
-          ...(model === 'gemini-helium' ? {} : { generation_config: { thinking_level: 'minimal' } }),
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                name: { type: 'string' },
-                orbitalPosition: { type: 'string' },
-                coverage: { type: 'string' },
-                updatedDate: { type: 'string' },
-                transponders: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      frequency: { type: 'string' },
-                      polar: { type: 'string' },
-                      symbolRate: { type: 'string' },
-                      fec: { type: 'string' },
-                      category: { type: 'string' },
-                      status: { type: 'string' },
-                      channels: { type: 'array', items: { type: 'string' } },
+      const raw = await runWithFallback(
+        async (model) => {
+          const interaction = await ai.interactions.create({
+            model,
+            system_instruction:
+              'أنت قاعدة بيانات ترددات أقمار صناعية شاملة ومباشرة. أرجع أكبر عدد ممكن من الترددات الحقيقية المعروفة (النشطة والقديمة، من 25 إلى 45 تردد) للقمر الصناعي المطلوب، وتشمل كل باقة وتردد مشهور للقمر (دينية، قرآن، أخبار، رياضة، أفلام، دراما، أطفال، منوعات، عامة، وثائقيات، راديو) مع التردد والاستقطاب H/V ومعدل الترميز SR وFEC والحالة (نشط/قديم) وأسماء القنوات على كل تردد. أرجع JSON فقط مباشرة بدون أي رسالة بحث أو اعتذار أو روابط.',
+            input: `أعطني قائمة شاملة بكل الترددات المعروفة للقمر الصناعي: "${satellite}"`,
+            ...(model === 'gemini-helium' ? {} : { generation_config: { thinking_level: 'minimal' } }),
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  orbitalPosition: { type: 'string' },
+                  coverage: { type: 'string' },
+                  updatedDate: { type: 'string' },
+                  transponders: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        frequency: { type: 'string' },
+                        polar: { type: 'string' },
+                        symbolRate: { type: 'string' },
+                        fec: { type: 'string' },
+                        category: { type: 'string' },
+                        status: { type: 'string' },
+                        channels: { type: 'array', items: { type: 'string' } },
+                      },
+                      required: ['frequency', 'polar', 'symbolRate'],
                     },
-                    required: ['frequency', 'polar', 'symbolRate'],
                   },
                 },
+                required: ['name', 'orbitalPosition', 'transponders'],
               },
-              required: ['name', 'orbitalPosition', 'transponders'],
             },
-          },
-          store: false,
-        });
-        return interaction.output_text || '{}';
-      });
+            store: false,
+          });
+          return interaction.output_text || '{}';
+        },
+        ['gemini-3.5-flash-lite', 'gemini-helium']
+      );
 
       const parsed = parseJsonLoose<Record<string, unknown>>(raw, { name: satellite, transponders: [] });
       setSearchCache(cacheKey, parsed);
