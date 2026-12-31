@@ -1650,7 +1650,9 @@ JSON فقط:
   // in data/owner-auth.json (mode 0600) configured via one-time setup.
   // =========================================================================
   const OWNER_AUTH_FILE = path.join(__dirname, 'data', 'owner-auth.json');
-  const OWNER_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+  const OWNER_SESSIONS_FILE = path.join(__dirname, 'data', 'owner-sessions.json');
+  const OWNER_COOKIE_NAME = 'editsat_owner_sid';
+  const OWNER_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
   const OWNER_RATE_WINDOW_MS = 5 * 60 * 1000;
   const OWNER_RATE_MAX_ATTEMPTS = 8;
 
@@ -1660,8 +1662,87 @@ JSON فقط:
     updatedAt: string;
   };
 
-  const ownerSessions = new Map<string, number>();
+  type OwnerSessionMap = Record<string, number>;
+
+  const sha256TokenHash = (token: string): string =>
+    crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+
+  const readOwnerSessionsFromDisk = (): Map<string, number> => {
+    const map = new Map<string, number>();
+    try {
+      if (!fs.existsSync(OWNER_SESSIONS_FILE)) return map;
+      const raw = JSON.parse(fs.readFileSync(OWNER_SESSIONS_FILE, 'utf8')) as OwnerSessionMap;
+      const now = Date.now();
+      for (const [k, exp] of Object.entries(raw || {})) {
+        if (/^[a-f0-9]{64}$/i.test(k) && typeof exp === 'number' && exp > now) {
+          map.set(k, exp);
+        }
+      }
+    } catch {
+      // ignore corrupted session file
+    }
+    return map;
+  };
+
+  const writeOwnerSessionsToDisk = (map: Map<string, number>): void => {
+    try {
+      const dir = path.dirname(OWNER_SESSIONS_FILE);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const obj: OwnerSessionMap = {};
+      const now = Date.now();
+      for (const [k, exp] of map) {
+        if (exp > now) obj[k] = exp;
+      }
+      const tmpPath = `${OWNER_SESSIONS_FILE}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(obj), { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(tmpPath, OWNER_SESSIONS_FILE);
+      try {
+        fs.chmodSync(OWNER_SESSIONS_FILE, 0o600);
+      } catch {
+        // ignore on platforms without chmod
+      }
+    } catch {
+      // ignore write errors
+    }
+  };
+
+  const ownerSessions = readOwnerSessionsFromDisk();
   const ownerLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+  const isHttpsRequest = (req: Request): boolean => {
+    const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+    return Boolean(req.secure || proto.includes('https'));
+  };
+
+  const setOwnerSessionCookie = (req: Request, res: Response, rawToken: string): void => {
+    const maxAgeSec = Math.floor(OWNER_TOKEN_TTL_MS / 1000);
+    const attrs = isHttpsRequest(req)
+      ? `HttpOnly; Path=/; SameSite=None; Secure; Max-Age=${maxAgeSec}`
+      : `HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAgeSec}`;
+    res.setHeader('Set-Cookie', `${OWNER_COOKIE_NAME}=${rawToken}; ${attrs}`);
+  };
+
+  const clearOwnerSessionCookie = (req: Request, res: Response): void => {
+    const attrs = isHttpsRequest(req)
+      ? 'HttpOnly; Path=/; SameSite=None; Secure; Max-Age=0'
+      : 'HttpOnly; Path=/; SameSite=Lax; Max-Age=0';
+    res.setHeader('Set-Cookie', `${OWNER_COOKIE_NAME}=; ${attrs}`);
+  };
+
+  const extractCookieToken = (req: Request): string | null => {
+    const header = req.headers.cookie;
+    if (typeof header !== 'string' || !header) return null;
+    for (const part of header.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx === -1) continue;
+      const name = part.slice(0, idx).trim();
+      if (name === OWNER_COOKIE_NAME) {
+        const val = part.slice(idx + 1).trim();
+        return /^[a-f0-9]{32,128}$/i.test(val) ? val : null;
+      }
+    }
+    return null;
+  };
 
   const getClientIp = (req: Request): string => {
     const xff = req.headers['x-forwarded-for'];
@@ -1739,11 +1820,12 @@ JSON فقط:
 
   const issueOwnerToken = (): string => {
     const now = Date.now();
-    for (const [tok, exp] of ownerSessions) {
-      if (exp <= now) ownerSessions.delete(tok);
+    for (const [hashKey, exp] of ownerSessions) {
+      if (exp <= now) ownerSessions.delete(hashKey);
     }
     const token = crypto.randomBytes(32).toString('hex');
-    ownerSessions.set(token, now + OWNER_TOKEN_TTL_MS);
+    ownerSessions.set(sha256TokenHash(token), now + OWNER_TOKEN_TTL_MS);
+    writeOwnerSessionsToDisk(ownerSessions);
     return token;
   };
 
@@ -1754,15 +1836,29 @@ JSON فقط:
     return m ? m[1] : null;
   };
 
+  const extractOwnerToken = (req: Request): string | null => {
+    return extractBearerToken(req) || extractCookieToken(req);
+  };
+
   const isValidOwnerToken = (token: string | null): boolean => {
     if (!token) return false;
-    const exp = ownerSessions.get(token);
+    const key = sha256TokenHash(token);
+    const exp = ownerSessions.get(key);
     if (!exp) return false;
     if (exp <= Date.now()) {
-      ownerSessions.delete(token);
+      ownerSessions.delete(key);
+      writeOwnerSessionsToDisk(ownerSessions);
       return false;
     }
     return true;
+  };
+
+  const revokeOwnerToken = (token: string | null): void => {
+    if (!token) return;
+    const key = sha256TokenHash(token);
+    if (ownerSessions.delete(key)) {
+      writeOwnerSessionsToDisk(ownerSessions);
+    }
   };
 
   const checkOwnerRateLimit = (ip: string): { allowed: boolean; retryAfterSec: number } => {
@@ -1802,6 +1898,15 @@ JSON فقط:
     res.json({ configured: source !== 'unset', source });
   });
 
+  app.get('/api/owner/me', (req: Request, res: Response) => {
+    const token = extractOwnerToken(req);
+    const authenticated = isValidOwnerToken(token);
+    res.json({
+      authenticated,
+      source: getOwnerPasswordSource(),
+    });
+  });
+
   app.post('/api/owner/setup', (req: Request, res: Response) => {
     const source = getOwnerPasswordSource();
     if (source !== 'unset') {
@@ -1817,6 +1922,7 @@ JSON فقط:
       const store = hashPasswordScrypt(password);
       writeOwnerAuthStore(store);
       const token = issueOwnerToken();
+      setOwnerSessionCookie(req, res, token);
       res.json({ ok: true, token });
     } catch {
       res.status(500).json({ error: 'تعذّر حفظ باسورد المالك على الخادم.' });
@@ -1848,11 +1954,12 @@ JSON فقط:
     }
     ownerLoginAttempts.delete(ip);
     const token = issueOwnerToken();
+    setOwnerSessionCookie(req, res, token);
     res.json({ ok: true, token, source: check.source });
   });
 
   app.post('/api/owner/change-password', (req: Request, res: Response) => {
-    const token = extractBearerToken(req);
+    const token = extractOwnerToken(req);
     if (!isValidOwnerToken(token)) {
       res.status(401).json({ error: 'انتهت جلسة المالك. سجّل الدخول بالباسورد أولاً.' });
       return;
@@ -1889,8 +1996,9 @@ JSON فقط:
   });
 
   app.post('/api/owner/logout', (req: Request, res: Response) => {
-    const token = extractBearerToken(req);
-    if (token) ownerSessions.delete(token);
+    revokeOwnerToken(extractBearerToken(req));
+    revokeOwnerToken(extractCookieToken(req));
+    clearOwnerSessionCookie(req, res);
     res.json({ ok: true });
   });
 

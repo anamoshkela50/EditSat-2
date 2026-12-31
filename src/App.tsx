@@ -195,6 +195,10 @@ export default function App() {
   // In-memory only (NEVER stored in localStorage/sessionStorage)
   const [ownerToken, setOwnerToken] = useState<string | null>(null);
   const ownerTokenRef = useRef<string | null>(null);
+  const [ownerCookieAuth, setOwnerCookieAuth] = useState(false);
+  const ownerCookieAuthRef = useRef(false);
+  const [ownerCheckDone, setOwnerCheckDone] = useState(false);
+  const ownerCheckDoneRef = useRef(false);
   const [showCodeModal, setShowCodeModal] = useState(false);
   const [bioSupported, setBioSupported] = useState(false);
   const [bioEnrolling, setBioEnrolling] = useState(false);
@@ -447,6 +451,26 @@ export default function App() {
 
     fetchGlobalData();
 
+    fetch('/api/owner/me', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : { authenticated: false }))
+      .then((data: { authenticated?: boolean }) => {
+        const active = Boolean(data?.authenticated);
+        ownerCookieAuthRef.current = active;
+        setOwnerCookieAuth(active);
+        if (active) {
+          setSession((prev) => {
+            if (prev?.mode === 'owner') return prev;
+            if (prev?.mode === 'code') return prev;
+            return { mode: 'owner', label: 'المالك' };
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        ownerCheckDoneRef.current = true;
+        setOwnerCheckDone(true);
+      });
+
     const unsub = onAuthStateChanged(auth, (user) => {
       if (user && user.emailVerified && isOwnerEmail(user.email)) {
         setVerifiedOwnerUid(user.uid);
@@ -457,21 +481,18 @@ export default function App() {
           ownerUid: user.uid,
         };
         setSession(nextSession);
-        try {
-          localStorage.setItem(LS_SESSION_KEY, JSON.stringify(nextSession));
-        } catch {
-          // ignore
-        }
+        savePersistentSession(nextSession);
       } else {
         setVerifiedOwnerUid(null);
+        // Never force-logout an owner session authenticated by password/cookie or before /api/owner/me completes
         setSession((prev) => {
-          if (prev?.mode === 'owner' && !ownerTokenRef.current) {
-            try {
-              localStorage.removeItem(LS_SESSION_KEY);
-            } catch {
-              // ignore
-            }
-            return null;
+          if (
+            prev?.mode === 'owner' &&
+            ownerCheckDoneRef.current &&
+            !ownerTokenRef.current &&
+            !ownerCookieAuthRef.current
+          ) {
+            return prev.ownerUid ? null : prev;
           }
           return prev;
         });
@@ -483,7 +504,7 @@ export default function App() {
     isBiometricSupported().then(setBioSupported).catch(() => setBioSupported(false));
     const countdownTimer = window.setInterval(() => setCodeTick((t) => t + 1), 60_000);
 
-    // Silently verify saved access-code session against Firestore + cross-browser phone fingerprint (NO IP check!)
+    // Silently refresh saved access-code metadata — NEVER force-logout on page refresh
     const verifySavedCode = async () => {
       try {
         const saved = await restorePersistentSession();
@@ -493,8 +514,6 @@ export default function App() {
         const ref = doc(db, 'accessCodes', saved.codeHash);
         const snap = await getDoc(ref);
         if (!snap.exists()) {
-          clearPersistentSession();
-          setSession(null);
           return;
         }
         const data = snap.data() as {
@@ -509,27 +528,9 @@ export default function App() {
           durationDays?: number | null;
           receiverType?: string;
         };
-        if (!data.active || (data.expiresAt?.toMillis && data.expiresAt.toMillis() < Date.now())) {
-          clearPersistentSession();
-          setSession(null);
-          return;
-        }
+
         const phone = await computePhoneIdentity();
         const storedFp = (data.deviceFingerprint || '').trim();
-        const storedDeviceId = (data.deviceId || '').trim();
-
-        if (storedFp) {
-          if (storedFp !== phone.deviceFingerprint) {
-            clearPersistentSession();
-            setSession(null);
-            return;
-          }
-        } else if (storedDeviceId && storedDeviceId !== phone.deviceId) {
-          clearPersistentSession();
-          setSession(null);
-          return;
-        }
-
         const localMeta = loadLocalPasskeyMeta();
         const refreshedSession: AuthSession = {
           mode: 'code',
@@ -549,15 +550,21 @@ export default function App() {
         setSession(refreshedSession);
         savePersistentSession(refreshedSession);
 
-        const patch: Record<string, unknown> = {
-          deviceId: phone.deviceId,
-          deviceFingerprint: storedFp || phone.deviceFingerprint,
-          deviceLabel: phone.deviceLabel,
-          lastUsedAt: serverTimestamp(),
-        };
-        updateDoc(ref, patch).catch(() => {});
+        if (data.active && (!data.expiresAt?.toMillis || data.expiresAt.toMillis() > Date.now())) {
+          const matchesPhone =
+            !storedFp || storedFp === phone.deviceFingerprint;
+          if (matchesPhone) {
+            const patch: Record<string, unknown> = {
+              deviceId: phone.deviceId,
+              deviceFingerprint: storedFp || phone.deviceFingerprint,
+              deviceLabel: phone.deviceLabel,
+              lastUsedAt: serverTimestamp(),
+            };
+            updateDoc(ref, patch).catch(() => {});
+          }
+        }
       } catch {
-        // Never log out user on transient offline/network errors
+        // Never log out user on transient offline/network errors or refresh
       }
     };
     verifySavedCode();
@@ -575,7 +582,7 @@ export default function App() {
     session.ownerUid === verifiedOwnerUid;
 
   const isOwnerPanelUnlocked =
-    session?.mode === 'owner' && (isOwner || Boolean(ownerToken));
+    session?.mode === 'owner' && (isOwner || Boolean(ownerToken) || ownerCookieAuth);
 
   // History-aware workspace updater
   const commitWorkspace = useCallback(
@@ -647,19 +654,23 @@ export default function App() {
       if (token) {
         ownerTokenRef.current = token;
         setOwnerToken(token);
+        ownerCookieAuthRef.current = true;
+        setOwnerCookieAuth(true);
       }
       if (s.ownerUid) {
         setVerifiedOwnerUid(s.ownerUid);
-        savePersistentSession(s);
       } else {
         setVerifiedOwnerUid(null);
       }
       setSession(s);
+      savePersistentSession(s);
       setActiveTab('owner');
       return;
     }
     ownerTokenRef.current = null;
     setOwnerToken(null);
+    ownerCookieAuthRef.current = false;
+    setOwnerCookieAuth(false);
     setVerifiedOwnerUid(null);
     setSession(s);
     savePersistentSession(s);
@@ -694,20 +705,24 @@ export default function App() {
     }
   }, [showToast]);
 
-  // Only the Owner can ever log out — regular code users stay permanently bound to their phone
+  // Logout is strictly optional — only triggered when the user or owner clicks Logout explicitly
   const handleLogout = async () => {
-    if (session?.mode !== 'owner') return;
-    const tok = ownerTokenRef.current;
-    ownerTokenRef.current = null;
-    setOwnerToken(null);
-    if (tok) {
+    const isOwnerMode = session?.mode === 'owner';
+    if (isOwnerMode) {
+      const tok = ownerTokenRef.current;
+      ownerTokenRef.current = null;
+      setOwnerToken(null);
+      ownerCookieAuthRef.current = false;
+      setOwnerCookieAuth(false);
       await fetch('/api/owner/logout', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${tok}` },
+        credentials: 'include',
+        headers: tok ? { Authorization: `Bearer ${tok}` } : undefined,
       }).catch(() => {});
+      await signOut(auth).catch(() => {});
+      setVerifiedOwnerUid(null);
     }
-    await signOut(auth).catch(() => {});
-    setVerifiedOwnerUid(null);
+    setShowCodeModal(false);
     setSession(null);
     clearPersistentSession();
   };
@@ -1400,7 +1415,7 @@ export default function App() {
     [isOwnerPanelUnlocked]
   );
 
-  if (!authReady && (!session || session.mode === 'owner')) {
+  if ((!authReady || !ownerCheckDone) && (!session || session.mode === 'owner')) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--sat-canvas)]">
         <Loader2 className="w-8 h-8 animate-spin sat-text-primary" />
@@ -2377,11 +2392,14 @@ export default function App() {
               config={config}
               ownerUid={session.ownerUid || ''}
               ownerToken={ownerToken}
+              ownerSessionReady={Boolean(ownerToken || ownerCookieAuth)}
               hasFirebaseOwnerAuth={isOwner}
               onConnectOwnerGoogle={handleConnectOwnerGoogle}
               onOwnerTokenIssued={(tok) => {
                 ownerTokenRef.current = tok;
                 setOwnerToken(tok);
+                ownerCookieAuthRef.current = true;
+                setOwnerCookieAuth(true);
               }}
               onSaveConfig={handleSaveConfig}
               onToast={showToast}
@@ -2704,7 +2722,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="pt-1">
+              <div className="pt-1 space-y-2">
                 <button
                   type="button"
                   onClick={handleEnableBiometric}
@@ -2723,6 +2741,14 @@ export default function App() {
                       ? 'تفعيل الدخول بالبصمة'
                       : 'البصمة غير مدعومة'}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full min-h-[42px] rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-xs font-bold flex items-center justify-center gap-2 hover:bg-[var(--sat-danger-soft)] hover:text-[var(--sat-danger)] transition cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>تسجيل الخروج</span>
                 </button>
               </div>
             </div>

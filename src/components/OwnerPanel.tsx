@@ -65,6 +65,7 @@ interface OwnerPanelProps {
   config: AppConfig;
   ownerUid: string;
   ownerToken?: string | null;
+  ownerSessionReady?: boolean;
   hasFirebaseOwnerAuth?: boolean;
   onConnectOwnerGoogle?: () => Promise<void>;
   onOwnerTokenIssued?: (token: string) => void;
@@ -125,6 +126,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   config,
   ownerUid,
   ownerToken = null,
+  ownerSessionReady = false,
   hasFirebaseOwnerAuth = true,
   onConnectOwnerGoogle,
   onOwnerTokenIssued,
@@ -144,6 +146,9 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const [pwSaving, setPwSaving] = useState(false);
   const [pwMessage, setPwMessage] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
   const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [confirmUnlinkAll, setConfirmUnlinkAll] = useState(false);
+  const [unlinkingAll, setUnlinkingAll] = useState(false);
+  const canEditPassword = Boolean(ownerToken || ownerSessionReady);
 
   // Access codes state
   const [codes, setCodes] = useState<AccessCodeRecord[]>([]);
@@ -255,7 +260,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/owner/status')
+    fetch('/api/owner/status', { credentials: 'include' })
       .then((r) => r.json())
       .then((data: { source?: 'env' | 'store' | 'unset' }) => {
         if (!cancelled) setPwSource(data?.source || 'store');
@@ -285,6 +290,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       try {
         const resp = await fetch('/api/owner/setup', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ password: p }),
         });
@@ -306,7 +312,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       return;
     }
 
-    if (!ownerToken) {
+    if (!canEditPassword) {
       const cur = currentPw.trim();
       if (!cur) {
         setPwMessage({ type: 'error', text: 'أدخل الباسورد الحالي لفتح التعديل.' });
@@ -316,6 +322,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       try {
         const resp = await fetch('/api/owner/login', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ password: cur }),
         });
@@ -351,12 +358,12 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     }
     setPwSaving(true);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (ownerToken) headers.Authorization = `Bearer ${ownerToken}`;
       const resp = await fetch('/api/owner/change-password', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${ownerToken}`,
-        },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({ currentPassword: cur, newPassword: nxt }),
       });
       const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
@@ -709,6 +716,69 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       onToast('تعذّر حذف بعض الأكواد. تحقق من الاتصال وأعد المحاولة.', 'error');
     } finally {
       setBulkDeleting(false);
+    }
+  };
+
+  const boundCodesCount = useMemo(
+    () =>
+      codes.filter((c) => Boolean(c.deviceId || c.deviceFingerprint || c.boundIp || c.passkeyCredId)).length,
+    [codes]
+  );
+
+  const handleUnlinkAllDevices = async () => {
+    if (!hasFirebaseOwnerAuth) {
+      onToast('اربط حساب Google أولاً لفك ارتباط الأجهزة.', 'error');
+      setConfirmUnlinkAll(false);
+      return;
+    }
+    const targets = codes.filter((c) =>
+      Boolean(c.deviceId || c.deviceFingerprint || c.boundIp || c.passkeyCredId)
+    );
+    if (targets.length === 0) {
+      setConfirmUnlinkAll(false);
+      onToast('لا توجد أجهزة مرتبطة حالياً.', 'info');
+      return;
+    }
+    setUnlinkingAll(true);
+    try {
+      for (let i = 0; i < targets.length; i += 400) {
+        const chunk = targets.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const rec of chunk) {
+          batch.update(doc(db, 'accessCodes', rec.codeHash), {
+            deviceId: '',
+            deviceFingerprint: '',
+            deviceLabel: '',
+            boundIp: '',
+            passkeyCredId: '',
+            passkeyLabel: '',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+      const cleared = new Set(targets.map((t) => t.codeHash));
+      setCodes((prev) =>
+        prev.map((c) =>
+          cleared.has(c.codeHash)
+            ? {
+                ...c,
+                deviceId: '',
+                deviceFingerprint: '',
+                deviceLabel: '',
+                boundIp: '',
+                passkeyCredId: '',
+                passkeyLabel: '',
+              }
+            : c
+        )
+      );
+      setConfirmUnlinkAll(false);
+      onToast(`تم فك ارتباط ${targets.length} جهاز بنجاح. يمكنهم إعادة الربط الآن.`, 'success');
+    } catch {
+      onToast('تعذّر فك ارتباط بعض الأجهزة. تحقق من الاتصال وأعد المحاولة.', 'error');
+    } finally {
+      setUnlinkingAll(false);
     }
   };
 
@@ -1112,17 +1182,28 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                   )}
                 </div>
 
-                {selectedCodeHashes.size > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={bulkDeleting}
-                    onClick={() => setConfirmBulkDelete(true)}
-                    className="min-h-[32px] px-3 rounded-lg sat-btn-danger text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    disabled={unlinkingAll || boundCodesCount === 0}
+                    onClick={() => setConfirmUnlinkAll(true)}
+                    className="min-h-[32px] px-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span className="tabular-nums">حذف المحدد ({selectedCodeHashes.size})</span>
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span className="tabular-nums">فك جميع الأجهزة ({boundCodesCount})</span>
                   </button>
-                )}
+                  {selectedCodeHashes.size > 0 && (
+                    <button
+                      type="button"
+                      disabled={bulkDeleting}
+                      onClick={() => setConfirmBulkDelete(true)}
+                      className="min-h-[32px] px-3 rounded-lg sat-btn-danger text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span className="tabular-nums">حذف المحدد ({selectedCodeHashes.size})</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1365,7 +1446,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                     className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm"
                   />
                 )}
-                {(pwSource === 'unset' || ownerToken) && (
+                {(pwSource === 'unset' || canEditPassword) && (
                   <>
                     <input
                       type={showPw ? 'text' : 'password'}
@@ -1408,7 +1489,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                     <span>
                       {pwSource === 'unset'
                         ? 'حفظ الباسورد'
-                        : !ownerToken
+                        : !canEditPassword
                         ? 'تحقق وفتح التعديل'
                         : 'تغيير الباسورد'}
                     </span>
@@ -1417,6 +1498,30 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
               </div>
             )}
           </form>
+
+          {/* Unlink All Devices Card in Options */}
+          <div className="sat-card rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                <Smartphone className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold">الأجهزة المرتبطة بالأكواد</h3>
+                <p className="text-xs text-[var(--sat-text-muted)] tabular-nums">
+                  {hasFirebaseOwnerAuth ? `${boundCodesCount} كود مرتبط بجهاز حالياً` : 'اربط حساب Google لإدارة الأجهزة'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={unlinkingAll || !hasFirebaseOwnerAuth || boundCodesCount === 0}
+              onClick={() => setConfirmUnlinkAll(true)}
+              className="min-h-[42px] px-4 rounded-xl border border-amber-500/45 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 hover:brightness-95 transition disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              {unlinkingAll ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
+              <span>فك جميع الأجهزة لربطها مرة أخرى</span>
+            </button>
+          </div>
 
           <div className="sat-card rounded-2xl p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
@@ -1968,6 +2073,35 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
               >
                 {bulkDeleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                 <span>تأكيد الحذف</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirmUnlinkAll && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm sat-card rounded-3xl p-5 shadow-2xl space-y-4">
+            <h3 className="text-base font-extrabold">تأكيد فك ارتباط جميع الأجهزة</h3>
+            <p className="text-sm text-[var(--sat-text-muted)] leading-relaxed">
+              هل تريد فك ارتباط <strong className="text-[var(--sat-text)] tabular-nums">{boundCodesCount}</strong> جهاز وبصمة ليتم ربطها مرة أخرى؟
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={unlinkingAll}
+                onClick={() => setConfirmUnlinkAll(false)}
+                className="min-h-[40px] px-4 rounded-xl border border-[var(--sat-border)] text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={unlinkingAll}
+                onClick={handleUnlinkAllDevices}
+                className="min-h-[40px] px-5 rounded-xl sat-btn-primary text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {unlinkingAll ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
+                <span>تأكيد فك الكل</span>
               </button>
             </div>
           </div>

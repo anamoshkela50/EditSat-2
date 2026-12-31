@@ -105,7 +105,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     if (!showOwnerAccess) return;
     let cancelled = false;
     setOwnerStatus('loading');
-    fetch('/api/owner/status')
+    fetch('/api/owner/status', { credentials: 'include' })
       .then((r) => r.json())
       .then((data: { configured?: boolean; source?: string }) => {
         if (cancelled) return;
@@ -281,6 +281,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       const endpoint = ownerStatus === 'unset' ? '/api/owner/setup' : '/api/owner/login';
       const resp = await fetch(endpoint, {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: pw }),
       });

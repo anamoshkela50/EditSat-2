@@ -126,6 +126,13 @@ export async function getOrCreatePersistentDeviceId(): Promise<string> {
   return fresh;
 }
 
+function normalizeGpuFamily(rawRenderer: string): string {
+  const s = rawRenderer.toLowerCase().replace(/\s+/g, ' ');
+  const m = s.match(/(adreno\s*\(?\s*tm\s*\)?\s*\d+|mali[- ]?[gt]?\d+[a-z0-9]*|apple\s*gpu|powervr\s*[a-z0-9]+|xclipse\s*\d+|immortalis[- ]?[a-z0-9]+|geforce\s*[a-z0-9]+|radeon\s*[a-z0-9]+|intel\s*\(?\s*r\s*\)?\s*[a-z0-9\s]+hd\s*\d*)/i);
+  if (m) return m[1].replace(/\(tm\)|\(r\)|\s+/g, '').trim();
+  return s.replace(/angle\s*\(|\)|direct3d\w*|opengl|vulkan|metal/gi, '').replace(/[^a-z0-9]+/g, '').slice(0, 32);
+}
+
 function getWebglRendererToken(): string {
   try {
     const canvas = document.createElement('canvas');
@@ -136,7 +143,6 @@ function getWebglRendererToken(): string {
     const ext = gl.getExtension('WEBGL_debug_renderer_info');
     if (!ext) return String(gl.getParameter(gl.RENDERER) || '');
     const renderer = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
-    // Normalize minor browser driver formatting differences
     return renderer.replace(/ANGLE\s*\(|\)/gi, '').replace(/\s+/g, ' ').trim().slice(0, 64);
   } catch {
     return '';
@@ -148,7 +154,6 @@ function detectPlatformFamily(): { family: string; model: string } {
   const platform = typeof navigator !== 'undefined' ? (navigator.platform || '').toLowerCase() : '';
 
   if (/android/i.test(ua)) {
-    // Extract stable device model token when exposed (e.g. "SM-A546B", "Redmi Note 12", "M2101K6G")
     const m = ua.match(/Android\s+[\d.]+;\s*(?:[a-z]{2}(?:-[a-z]{2})?;\s*)?([^;)]+?)(?:\s+Build\/|\))/i);
     const rawModel = m?.[1]?.trim() || '';
     const cleanModel = /^K$/i.test(rawModel) || /mobile/i.test(rawModel) ? '' : rawModel.slice(0, 40);
@@ -165,10 +170,9 @@ function detectPlatformFamily(): { family: string; model: string } {
 let cachedPhoneIdentity: { fp: string; label: string } | null = null;
 
 /**
- * Generates a browser-independent hardware/OS fingerprint hash so the same phone
- * works seamlessly across Chrome, Edge, Samsung Internet, Firefox, Opera, and PWA,
- * while strictly blocking any other physical phone.
- * Zero dependency on IP address or browser version strings.
+ * Generates a browser-independent hardware/OS fingerprint hash so the same physical phone
+ * works consistently across Chrome, Edge, Samsung Internet, Firefox, Opera, and PWA,
+ * with ZERO dependency on IP address, zoom/DPR, or browser version strings.
  */
 export async function computePhoneIdentity(): Promise<PhoneIdentity> {
   const deviceId = await getOrCreatePersistentDeviceId();
@@ -183,7 +187,6 @@ export async function computePhoneIdentity(): Promise<PhoneIdentity> {
   const { family, model: uaModel } = detectPlatformFamily();
   let model = uaModel;
 
-  // Prefer Chromium User-Agent Client Hints for the real hardware model when available
   try {
     const uaData = (navigator as Navigator & {
       userAgentData?: { getHighEntropyValues?: (hints: string[]) => Promise<{ model?: string; platform?: string }> };
@@ -201,10 +204,8 @@ export async function computePhoneIdentity(): Promise<PhoneIdentity> {
   const scr = typeof window !== 'undefined' ? window.screen : null;
   const minSide = scr ? Math.min(scr.width, scr.height) : 0;
   const maxSide = scr ? Math.max(scr.width, scr.height) : 0;
-  const dpr = typeof window !== 'undefined' ? Math.round((window.devicePixelRatio || 1) * 100) / 100 : 1;
-  const colorDepth = scr?.colorDepth || 24;
   const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 0 : 0;
-  const touchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
+  const touchCapable = typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 0 ? 1 : 0;
   const tz = (() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
@@ -212,24 +213,23 @@ export async function computePhoneIdentity(): Promise<PhoneIdentity> {
       return '';
     }
   })();
-  const gpu = getWebglRendererToken();
+  const gpuRaw = getWebglRendererToken();
+  const gpuKey = normalizeGpuFamily(gpuRaw);
 
-  // Only include traits that are consistent across ALL browsers on the same physical phone
+  // Only include traits stable across ALL browsers and zoom levels on the same physical phone
   const fingerprintParts = [
-    'v1',
+    'v2',
     family.toLowerCase(),
     `${minSide}x${maxSide}`,
-    `dpr:${dpr}`,
-    `cd:${colorDepth}`,
     `cpu:${cores}`,
-    `tp:${touchPoints}`,
+    `touch:${touchCapable}`,
     `tz:${tz.toLowerCase()}`,
-    `gpu:${gpu.toLowerCase()}`,
+    `gpu:${gpuKey}`,
   ];
   const rawSig = fingerprintParts.join('|');
   const hash = await sha256Hex(rawSig);
   const fp = `ph_${hash.slice(0, 40)}`;
-  const deviceLabel = [family, model, gpu ? gpu.split(',')[0].trim().slice(0, 28) : '']
+  const deviceLabel = [family, model, gpuRaw ? gpuRaw.split(',')[0].trim().slice(0, 28) : '']
     .filter(Boolean)
     .join(' · ')
     .slice(0, 110);
