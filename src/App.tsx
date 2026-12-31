@@ -142,6 +142,39 @@ const LS_LOCAL_FW_KEY = 'satnexus_local_fw_v1';
 const LS_LOCAL_BISS_KEY = 'satnexus_local_biss_v1';
 const LS_HISTORY_KEY = 'editsat_history_v1';
 const LS_SIDEBAR_KEY = 'editsat_sidebar_collapsed_v1';
+const LS_ACTIVE_TAB_KEY = 'editsat_active_tab_v1';
+const VALID_APP_TABS = new Set<AppTab>([
+  'editor',
+  'satellites',
+  'devices',
+  'firmware',
+  'arabize',
+  'sorting',
+  'merge',
+  'converter',
+  'transfer',
+  'duplicates',
+  'codes',
+  'ai',
+  'history',
+  'owner',
+]);
+
+function readInitialActiveTab(): AppTab {
+  try {
+    const hash = window.location.hash.replace(/^#/, '').trim() as AppTab;
+    if (VALID_APP_TABS.has(hash)) return hash;
+  } catch {
+    // ignore
+  }
+  try {
+    const saved = localStorage.getItem(LS_ACTIVE_TAB_KEY) as AppTab | null;
+    if (saved && VALID_APP_TABS.has(saved)) return saved;
+  } catch {
+    // ignore
+  }
+  return 'satellites';
+}
 
 const PAGE_STEP = 60;
 const MAX_UNDO_STEPS = 25;
@@ -216,8 +249,8 @@ export default function App() {
     return false;
   });
 
-  // Navigation & Shell (land directly on the first screen: satellites)
-  const [activeTab, setActiveTab] = useState<AppTab>('satellites');
+  // Navigation & Shell (persist current page across refreshes; fresh login lands on satellites)
+  const [activeTab, setActiveTab] = useState<AppTab>(() => readInitialActiveTab());
   const [satWorkspaceFocusKey, setSatWorkspaceFocusKey] = useState(0);
   const [firmwareSubTab, setFirmwareSubTab] = useState<'firmware' | 'channellists'>('firmware');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -725,6 +758,14 @@ export default function App() {
     setShowCodeModal(false);
     setSession(null);
     clearPersistentSession();
+    try {
+      localStorage.removeItem(LS_ACTIVE_TAB_KEY);
+      if (window.location.hash) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const handleEnableBiometric = useCallback(async () => {
@@ -1414,6 +1455,25 @@ export default function App() {
     ],
     [isOwnerPanelUnlocked]
   );
+
+  // Keep current page URL hash + localStorage synchronized across refreshes
+  useEffect(() => {
+    if (!session) return;
+    if (activeTab === 'owner' && !isOwnerPanelUnlocked) {
+      if (authReady && ownerCheckDone) {
+        setActiveTab('satellites');
+      }
+      return;
+    }
+    try {
+      localStorage.setItem(LS_ACTIVE_TAB_KEY, activeTab);
+      if (window.location.hash !== `#${activeTab}`) {
+        window.history.replaceState(null, '', `#${activeTab}`);
+      }
+    } catch {
+      // ignore
+    }
+  }, [activeTab, session, isOwnerPanelUnlocked, authReady, ownerCheckDone]);
 
   if ((!authReady || !ownerCheckDone) && (!session || session.mode === 'owner')) {
     return (

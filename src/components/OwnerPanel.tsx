@@ -133,7 +133,25 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   onSaveConfig,
   onToast,
 }) => {
-  const [subTab, setSubTab] = useState<OwnerSubTab>('codes');
+  const [subTab, setSubTab] = useState<OwnerSubTab>(() => {
+    try {
+      const saved = localStorage.getItem('editsat_owner_subtab_v1') as OwnerSubTab | null;
+      if (saved === 'codes' || saved === 'identity' || saved === 'theme' || saved === 'layout' || saved === 'links') {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'codes';
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('editsat_owner_subtab_v1', subTab);
+    } catch {
+      // ignore
+    }
+  }, [subTab]);
   const [draft, setDraft] = useState<AppConfig>(config);
   const [saving, setSaving] = useState(false);
 
@@ -241,12 +259,12 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       });
       list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       setCodes(list);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'accessCodes');
+    } catch {
+      onToast('تعذّر تحميل قائمة الأكواد. تأكد من ربط حساب Google.', 'error');
     } finally {
       setLoadingCodes(false);
     }
-  }, []);
+  }, [onToast]);
 
   useEffect(() => {
     if (!hasFirebaseOwnerAuth) {
@@ -383,7 +401,18 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     }
   };
 
+  const ensureOwnerFirestoreAuth = (): string | null => {
+    const currentUser = auth.currentUser;
+    if (!hasFirebaseOwnerAuth || !currentUser || !currentUser.emailVerified || !isOwnerEmail(currentUser.email)) {
+      onToast('اربط حساب Google أولاً لإدارة الأكواد.', 'error');
+      return null;
+    }
+    return ownerUid || currentUser.uid;
+  };
+
   const handleGenerateCodes = async () => {
+    const verifiedUid = ensureOwnerFirestoreAuth();
+    if (!verifiedUid) return;
     const count = Math.max(1, Math.min(50, Math.floor(genCount) || 1));
     setGenerating(true);
     const createdPlain: string[] = [];
@@ -419,7 +448,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
           lastUsedAt: null,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-          createdBy: ownerUid,
+          createdBy: verifiedUid,
         });
         createdPlain.push(plain);
       }
@@ -427,14 +456,20 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       onToast(`تم إنشاء ${createdPlain.length} كود دخول بنجاح.`, 'success');
       await loadCodes();
     } catch (err) {
-      onToast('تعذّر إنشاء الأكواد. حاول مرة أخرى.', 'error');
-      handleFirestoreError(err, OperationType.CREATE, 'accessCodes');
+      const msg = err instanceof Error ? err.message : '';
+      if (/permission|insufficient/i.test(msg)) {
+        onToast('اربط حساب Google المصرح له أولاً لإنشاء الأكواد.', 'error');
+      } else {
+        onToast('تعذّر إنشاء الأكواد. حاول مرة أخرى.', 'error');
+        handleFirestoreError(err, OperationType.CREATE, 'accessCodes');
+      }
     } finally {
       setGenerating(false);
     }
   };
 
   const handleToggleActive = async (rec: AccessCodeRecord) => {
+    if (!ensureOwnerFirestoreAuth()) return;
     try {
       await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
         active: !rec.active,
@@ -450,6 +485,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleResetDevice = async (rec: AccessCodeRecord) => {
+    if (!ensureOwnerFirestoreAuth()) return;
     try {
       await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
         deviceId: '',
@@ -482,6 +518,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleExtendCode = async (rec: AccessCodeRecord, daysToAdd: number | null) => {
+    if (!ensureOwnerFirestoreAuth()) return;
     try {
       let nextExpiry: Timestamp | null = null;
       if (daysToAdd !== null) {
@@ -510,6 +547,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleBulkExtendCodes = async (daysToAdd: number, labelText?: string) => {
+    if (!ensureOwnerFirestoreAuth()) return;
     const targets = codes.filter((c) => (bulkScope === 'active' ? c.active : true));
     if (targets.length === 0) {
       onToast('لا توجد أكواد مطابقة للتجديد.', 'info');
@@ -577,6 +615,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleDeleteCode = async (rec: AccessCodeRecord) => {
+    if (!ensureOwnerFirestoreAuth()) return;
     try {
       await deleteDoc(doc(db, 'accessCodes', rec.codeHash));
       setCodes((prev) => prev.filter((c) => c.codeHash !== rec.codeHash));
@@ -695,6 +734,10 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleBulkDeleteSelected = async () => {
+    if (!ensureOwnerFirestoreAuth()) {
+      setConfirmBulkDelete(false);
+      return;
+    }
     const targets = Array.from(selectedCodeHashes);
     if (targets.length === 0) return;
     setBulkDeleting(true);
@@ -726,8 +769,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   );
 
   const handleUnlinkAllDevices = async () => {
-    if (!hasFirebaseOwnerAuth) {
-      onToast('اربط حساب Google أولاً لفك ارتباط الأجهزة.', 'error');
+    if (!ensureOwnerFirestoreAuth()) {
       setConfirmUnlinkAll(false);
       return;
     }
@@ -849,21 +891,23 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         </div>
       )}
 
-      {/* Sub Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        {subTabs.map((t) => (
+      {/* Sub Tabs — 2 balanced full-width rows on mobile/tablet, 1 row on desktop */}
+      <div className="grid grid-cols-6 lg:grid-cols-5 gap-2">
+        {subTabs.map((t, idx) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setSubTab(t.id)}
-            className={`min-h-[42px] px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition ${
+            className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              idx < 3 ? 'col-span-2 lg:col-span-1' : 'col-span-3 lg:col-span-1'
+            } ${
               subTab === t.id
                 ? 'sat-btn-primary shadow-sm'
-                : 'sat-card hover:bg-[var(--sat-surface-muted)]'
+                : 'sat-card border border-[var(--sat-border)] hover:bg-[var(--sat-surface-muted)]'
             }`}
           >
             {t.icon}
-            <span>{t.label}</span>
+            <span className="truncate">{t.label}</span>
           </button>
         ))}
       </div>
