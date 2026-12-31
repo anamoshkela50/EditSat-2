@@ -133,12 +133,12 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   onSaveConfig,
   onToast,
 }) => {
-  const [subTab, setSubTab] = useState<OwnerSubTab>('identity');
+  const [subTab, setSubTab] = useState<OwnerSubTab>('codes');
   const [draft, setDraft] = useState<AppConfig>(config);
   const [saving, setSaving] = useState(false);
 
   // Owner password management state
-  const [pwSource, setPwSource] = useState<'loading' | 'env' | 'store' | 'unset'>('loading');
+  const [pwSource, setPwSource] = useState<'loading' | 'store' | 'unset'>('loading');
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
@@ -262,8 +262,8 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     let cancelled = false;
     fetch('/api/owner/status', { credentials: 'include' })
       .then((r) => r.json())
-      .then((data: { source?: 'env' | 'store' | 'unset' }) => {
-        if (!cancelled) setPwSource(data?.source || 'store');
+      .then((data: { source?: 'store' | 'unset'; configured?: boolean }) => {
+        if (!cancelled) setPwSource(data?.source === 'unset' || data?.configured === false ? 'unset' : 'store');
       })
       .catch(() => {
         if (!cancelled) setPwSource('store');
@@ -796,9 +796,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       <div className="sat-card rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-extrabold">لوحة تحكم المالك</h2>
-          <p className="text-xs text-[var(--sat-text-muted)]">
-            التعديلات والأكواد تُحفظ مباشرة وتُطبّق فوراً على جميع المستخدمين.
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -1207,9 +1204,33 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
               </div>
             )}
 
-            {codes.length === 0 ? (
+            {!hasFirebaseOwnerAuth ? (
+              <div className="py-8 text-center space-y-3">
+                <button
+                  type="button"
+                  disabled={connectingGoogle}
+                  onClick={async () => {
+                    if (!onConnectOwnerGoogle) return;
+                    setConnectingGoogle(true);
+                    try {
+                      await onConnectOwnerGoogle();
+                    } finally {
+                      setConnectingGoogle(false);
+                    }
+                  }}
+                  className="min-h-[44px] px-5 rounded-xl sat-btn-primary text-xs font-extrabold inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+                >
+                  {connectingGoogle ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+                  <span>ربط حساب Google لعرض الأكواد</span>
+                </button>
+              </div>
+            ) : loadingCodes ? (
+              <div className="py-8 flex justify-center">
+                <Loader2 className="w-6 h-6 animate-spin sat-text-primary" />
+              </div>
+            ) : codes.length === 0 ? (
               <p className="text-sm text-[var(--sat-text-muted)] py-6 text-center">
-                لا توجد أكواد بعد. قم بإنشاء أول كود من الأعلى.
+                لا توجد أكواد بعد.
               </p>
             ) : filteredCodes.length === 0 ? (
               <div className="py-6 text-center space-y-2">
@@ -1429,10 +1450,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
               <div className="py-3 flex justify-center">
                 <Loader2 className="w-5 h-5 animate-spin sat-text-primary" />
               </div>
-            ) : pwSource === 'env' ? (
-              <p className="text-xs font-semibold text-[var(--sat-text-muted)]">
-                الباسورد مضبوط من إعدادات البيئة (OWNER_PASSWORD). غيّره من لوحة الأسرار.
-              </p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {pwSource !== 'unset' && (
@@ -1778,8 +1795,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
           <div className="pt-3 border-t border-[var(--sat-border)] space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h4 className="text-sm font-bold">ترتيب شريط الموبايل السفلي (4 عناصر + المزيد)</h4>
-                <p className="text-xs text-[var(--sat-text-muted)]">الترتيب الافتراضي: الأقمار · القنوات · AI (المنتصف) · الأجهزة · المزيد</p>
+                <h4 className="text-sm font-bold">ترتيب شريط الموبايل السفلي</h4>
               </div>
               <button
                 type="button"

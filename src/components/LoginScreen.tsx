@@ -238,8 +238,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   const handleBiometricLogin = async () => {
-    if (!passkeyMeta) return;
     setError('');
+    if (!passkeyMeta) {
+      setError('ادخل بالكود أولاً لتفعيل البصمة.');
+      return;
+    }
+    if (!bioSupported) {
+      setError('البصمة غير مدعومة في هذا المتصفح.');
+      return;
+    }
     setBioLoading(true);
     try {
       const authRes = await authenticateWithPhoneBiometric(passkeyMeta);
@@ -387,21 +394,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </button>
           </form>
 
-          {passkeyMeta && bioSupported && (
-            <button
-              type="button"
-              onClick={handleBiometricLogin}
-              disabled={bioLoading || loading || ownerLoading}
-              className="w-full mt-3 min-h-[48px] rounded-xl border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)] sat-text-primary text-sm font-bold flex items-center justify-center gap-2 hover:brightness-95 transition disabled:opacity-60 active:scale-[0.99] cursor-pointer"
-            >
-              {bioLoading ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Fingerprint className="w-5 h-5" />
-              )}
-              <span>الدخول بالبصمة</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleBiometricLogin}
+            disabled={bioLoading || loading || ownerLoading}
+            className="w-full mt-3 min-h-[48px] rounded-xl border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)] sat-text-primary text-sm font-bold flex items-center justify-center gap-2 hover:brightness-95 transition disabled:opacity-60 active:scale-[0.99] cursor-pointer"
+          >
+            {bioLoading ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Fingerprint className="w-5 h-5" />
+            )}
+            <span>الدخول بالبصمة</span>
+          </button>
 
           {showOwnerAccess && (
             <form onSubmit={handleOwnerPasswordSubmit} className="mt-5 pt-5 border-t border-[var(--sat-border)] space-y-3">

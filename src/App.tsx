@@ -664,7 +664,7 @@ export default function App() {
       }
       setSession(s);
       savePersistentSession(s);
-      setActiveTab('owner');
+      setActiveTab('satellites');
       return;
     }
     ownerTokenRef.current = null;
@@ -2352,6 +2352,8 @@ export default function App() {
             <CodesEncryptionView
               session={session}
               isOwner={isOwner}
+              canConnectOwnerGoogle={isOwnerPanelUnlocked && !isOwner}
+              onConnectOwnerGoogle={handleConnectOwnerGoogle}
               pinnedBiss={allPinnedBiss}
               onPinBiss={handlePinBiss}
               onUnpinBiss={handleUnpinBiss}

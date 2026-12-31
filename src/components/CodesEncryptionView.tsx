@@ -43,6 +43,8 @@ import { BissView } from './BissView';
 interface CodesEncryptionViewProps {
   session: AuthSession;
   isOwner: boolean;
+  canConnectOwnerGoogle?: boolean;
+  onConnectOwnerGoogle?: () => Promise<void>;
   pinnedBiss: BissKeyItem[];
   onPinBiss: (item: BissKeyItem) => Promise<void>;
   onUnpinBiss: (item: BissKeyItem) => Promise<void>;
@@ -52,6 +54,8 @@ interface CodesEncryptionViewProps {
 export const CodesEncryptionView: React.FC<CodesEncryptionViewProps> = ({
   session,
   isOwner,
+  canConnectOwnerGoogle = false,
+  onConnectOwnerGoogle,
   pinnedBiss,
   onPinBiss,
   onUnpinBiss,
@@ -362,11 +366,22 @@ export const CodesEncryptionView: React.FC<CodesEncryptionViewProps> = ({
             </div>
           )}
 
-          {loadingCodes ? (
+          {!isOwner && canConnectOwnerGoogle && onConnectOwnerGoogle ? (
+            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-6 text-center space-y-3">
+              <button
+                type="button"
+                onClick={onConnectOwnerGoogle}
+                className="min-h-[44px] px-5 rounded-xl sat-btn-primary text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Shield className="w-4 h-4" />
+                <span>ربط حساب Google لعرض الأكواد</span>
+              </button>
+            </div>
+          ) : loadingCodes ? (
             <div className="p-8 text-center text-sm text-[var(--sat-ink-muted)]">جاري تحميل بيانات الأكواد...</div>
           ) : filteredCodes.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[var(--sat-line)] bg-[var(--sat-surface)] p-8 text-center text-sm text-[var(--sat-ink-muted)]">
-              {isOwner ? 'لا توجد أكواد مطابقة للفلتر الحالي. يمكنك إنشاء أكواد جديدة من لوحة المالك.' : 'لا توجد بيانات كود نشط مرتبط بهذه الجلسة.'}
+              {isOwner ? 'لا توجد أكواد مطابقة للفلتر الحالي.' : 'لا توجد بيانات كود.'}
             </div>
           ) : (
             <div className="space-y-3">

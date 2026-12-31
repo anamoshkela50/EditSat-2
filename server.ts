@@ -1812,9 +1812,9 @@ JSON فقط:
     }
   };
 
-  const getOwnerPasswordSource = (): 'env' | 'store' | 'unset' => {
-    if (process.env.OWNER_PASSWORD && process.env.OWNER_PASSWORD.trim().length > 0) return 'env';
+  const getOwnerPasswordSource = (): 'store' | 'unset' => {
     if (readOwnerAuthStore()) return 'store';
+    if (process.env.OWNER_PASSWORD && process.env.OWNER_PASSWORD.trim().length > 0) return 'store';
     return 'unset';
   };
 
@@ -1883,14 +1883,16 @@ JSON فقط:
     rec.count += 1;
   };
 
-  const verifyCurrentOwnerPassword = (candidate: string): { ok: boolean; source: 'env' | 'store' | 'unset' } => {
+  const verifyCurrentOwnerPassword = (candidate: string): { ok: boolean; source: 'store' | 'unset' } => {
+    const store = readOwnerAuthStore();
+    if (store) {
+      return { ok: verifyPasswordScrypt(candidate, store), source: 'store' };
+    }
     const envPw = process.env.OWNER_PASSWORD?.trim();
     if (envPw) {
-      return { ok: verifyPasswordPlainTimingSafe(candidate, envPw), source: 'env' };
+      return { ok: verifyPasswordPlainTimingSafe(candidate, envPw), source: 'store' };
     }
-    const store = readOwnerAuthStore();
-    if (!store) return { ok: false, source: 'unset' };
-    return { ok: verifyPasswordScrypt(candidate, store), source: 'store' };
+    return { ok: false, source: 'unset' };
   };
 
   app.get('/api/owner/status', (_req: Request, res: Response) => {
@@ -1962,13 +1964,6 @@ JSON فقط:
     const token = extractOwnerToken(req);
     if (!isValidOwnerToken(token)) {
       res.status(401).json({ error: 'انتهت جلسة المالك. سجّل الدخول بالباسورد أولاً.' });
-      return;
-    }
-    const source = getOwnerPasswordSource();
-    if (source === 'env') {
-      res.status(409).json({
-        error: 'الباسورد مضبوط حالياً من إعدادات البيئة (OWNER_PASSWORD). غيّره من لوحة الأسرار في الإعدادات.',
-      });
       return;
     }
     const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword.trim() : '';
