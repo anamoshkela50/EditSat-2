@@ -1,4 +1,4 @@
-import { gunzipSync } from 'fflate';
+import { gunzipSync, unzlibSync } from 'fflate';
 import JSZip from 'jszip';
 import type {
   Channel,
@@ -204,7 +204,7 @@ export function scoreChannelName(raw: string): number {
 
   // Reject archive/file/system names immediately
   if (/dump_all|\.(bin|rar|zip|abs|db|sdx|udf|xml|tar|gz|7z|exe|dll|so|cfg|ini|img|rom)\b/i.test(s)) return -100;
-  if (/[\\<>;=`~$^{}§¤±×÷¿¡]/.test(s)) return -100;
+  if (/[\\<>;=`~$^{}§¤±×÷¿¡،؛؟«»µÿ]/.test(s)) return -100;
   if (/^[\d\u0660-\u0669\s\-_+.:#*'"|/()]+$/.test(s)) return -100;
 
   // Reject non-Arabic / non-Latin junk scripts (Hebrew, Cyrillic, Greek, CJK, Thai, etc.)
@@ -212,8 +212,8 @@ export function scoreChannelName(raw: string): number {
     return -100;
   }
 
-  // Reject classic ISO-8859-6 <-> Windows-1256 mojibake letters (e.g. "àààà", "â", "ç", "è", "é", "ê")
-  if (/[àâçèéêëîïôùûüÀÂÇÈÉÊËÎÏÔÙÛÜ]/.test(s)) {
+  // Reject classic ISO-8859-6 <-> Windows-1256 / binary mojibake Latin-1 symbols (allow only ° and ·)
+  if (/[\u00A1-\u00AF\u00B1-\u00B6\u00B8-\u00FF]/.test(s)) {
     return -100;
   }
 
@@ -223,11 +223,11 @@ export function scoreChannelName(raw: string): number {
 
   // Reject excessive weird punctuation (allow legitimate dots, hyphens, plus, &, |, /, parentheses, and spaces)
   const weirdPunct = (strippedDecor.match(/[!@#$%^*[\]?"',`_\\;]/g) || []).length;
-  if (weirdPunct >= 3) return -100;
+  if (weirdPunct >= 2) return -100;
   if (weirdPunct === 1 && !/[!&'+-]/.test(strippedDecor)) return -100;
 
-  // Reject leading/trailing garbage punctuation
-  if (/^['"` ,;!@#$%^*+]|['"`,;_]$/.test(strippedDecor)) return -100;
+  // Reject leading/trailing garbage punctuation (allow trailing '+' for Canal+/MBC+/OSN+)
+  if (/^['"` ,;!@#$%^*+\-/]|['"`,;_/\-]$/.test(strippedDecor)) return -100;
 
   const arabicLetters = (strippedDecor.match(/[\u0621-\u064A\u0671\u067E\u0686\u0698\u06AF]/g) || []).length;
   const arabicDiacritics = (strippedDecor.match(/[\u064B-\u0652]/g) || []).length;
@@ -237,30 +237,37 @@ export function scoreChannelName(raw: string): number {
   const allowedSymbols = (strippedDecor.match(/[.\-+&|/():_]/g) || []).length;
   const validTotal = arabicLetters + latinLetters + digits + spaces + allowedSymbols;
 
-  if (validTotal < strippedDecor.length - 1) return -100;
+  if (validTotal < strippedDecor.length) return -100;
   if (arabicDiacritics >= 2 && arabicLetters <= 4) return -100;
   if (arabicLetters + latinLetters < 2) return -100;
+  // Reject Persian/Urdu high-byte artifacts (e.g. 0x90 -> گ in Windows-1256) mixed with Latin or digits
+  if (/[\u067E\u0686\u0698\u06AF]/.test(strippedDecor) && (latinLetters > 0 || digits > 0)) {
+    return -100;
+  }
 
-  // Allow legitimate mixed Arabic+Latin short tokens like "بBن", "قرآنHD", "MBC1مصر", "ONدراما"
+  // Allow legitimate mixed Arabic+Latin short tokens like "قرآنHD", "MBC1مصر", "ONدراما" — reject random binary mixes like "كhايا" / "ذhرخأ1C"
   const tokens = strippedDecor.split(' ').filter(Boolean);
   for (const tok of tokens) {
-    const tAr = (tok.match(/[\u0621-\u064A]/g) || []).length;
+    const tAr = (tok.match(/[\u0621-\u064A\u0671\u067E\u0686\u0698\u06AF]/g) || []).length;
     const tLat = (tok.match(/[A-Za-z]/g) || []).length;
     if (tAr > 0 && tLat > 0) {
       const stripped = tok.replace(/(FHD|UHD|4K|HD|SD|TV)$/i, '');
-      if (/[\u0621-\u064A]/.test(stripped) && /[A-Za-z]/.test(stripped)) {
-        const hasKnownPrefix = /^(MBC|DMC|CBC|ON|ART|OSN|BBC|FOX|SKY|SSC|NRT|LBC|MTV|B4U|ZEE|TEN|ROT|NILE|MIX)\d*/i.test(stripped);
-        if (!hasKnownPrefix && (arabicLetters < 3 || tLat > 3)) {
+      if (/[\u0621-\u064A\u0671\u067E\u0686\u0698\u06AF]/.test(stripped) && /[A-Za-z]/.test(stripped)) {
+        const hasKnownPrefix = /^(MBC|DMC|CBC|ON|ART|OSN|BBC|FOX|SKY|SSC|NRT|LBC|MTV|B4U|ZEE|TEN|ROT|NILE|MIX)\d*[\u0621-\u064A]/i.test(stripped);
+        if (!hasKnownPrefix) {
           return -100;
         }
       }
+    }
+    if (tAr > 0 && /\d/.test(tok) && !/(1|2|3|4|5|6|7|8|9|10|24|4K)$/i.test(tok) && !/^[\u0621-\u064A]{3,}\d+$/.test(tok)) {
+      return -100;
     }
     if (tLat >= 4) {
       const transitions = (tok.match(/[a-z][A-Z]|[A-Z][a-z][A-Z]/g) || []).length;
       const upper = tok.toUpperCase();
       if (transitions >= 2 && !KNOWN_TV_TOKENS.has(upper)) return -100;
     }
-    if (/[a-zA-Z]\d[a-zA-Z]/.test(tok) && !/^(B4U|F24|M6|3D)$/i.test(tok)) return -100;
+    if (/[a-zA-Z]\d[a-zA-Z]/.test(tok) && !/^(B4U|F24|M6|3D|H265|S4C|C5|E4|W9|M4|V1|G1)$/i.test(tok)) return -100;
   }
 
   let score = 0;
@@ -310,6 +317,7 @@ export function scoreChannelName(raw: string): number {
 
 function isProbablyBinary(bytes: Uint8Array): boolean {
   const sampleLen = Math.min(bytes.length, 4096);
+  if (sampleLen === 0) return false;
   let nulls = 0;
   let ctrl = 0;
   for (let i = 0; i < sampleLen; i++) {
@@ -317,7 +325,185 @@ function isProbablyBinary(bytes: Uint8Array): boolean {
     if (b === 0) nulls++;
     else if (b < 9 || (b > 13 && b < 32)) ctrl++;
   }
-  return nulls > sampleLen * 0.04 || ctrl > sampleLen * 0.06;
+  return nulls >= 3 || ctrl > sampleLen * 0.015;
+}
+
+function hasTextFormatMagic(bytes: Uint8Array): boolean {
+  if (bytes.length < 3) return false;
+  let start = 0;
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) start = 3;
+  while (start < Math.min(bytes.length, 64) && (bytes[start] === 0x20 || bytes[start] === 0x09 || bytes[start] === 0x0a || bytes[start] === 0x0d)) {
+    start++;
+  }
+  const head = new TextDecoder('ascii', { fatal: false }).decode(bytes.subarray(start, Math.min(bytes.length, start + 32)));
+  return (
+    head.startsWith('SATCODX') ||
+    head.startsWith('<') ||
+    head.startsWith('eDVB services') ||
+    head.startsWith('#NAME') ||
+    head.startsWith('#SERVICE') ||
+    head.startsWith('#EXTM3U') ||
+    head.startsWith('{') ||
+    head.startsWith('[')
+  );
+}
+
+function isZlibHeader(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 8 &&
+    bytes[0] === 0x78 &&
+    (bytes[1] === 0x01 || bytes[1] === 0x5e || bytes[1] === 0x9c || bytes[1] === 0xda) &&
+    ((bytes[0] << 8) | bytes[1]) % 31 === 0
+  );
+}
+
+function isSqliteBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 16) return false;
+  // "SQLite format 3\0"
+  const magic = [0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6f, 0x72, 0x6d, 0x61, 0x74, 0x20, 0x33, 0x00];
+  for (let i = 0; i < 16; i++) {
+    if (bytes[i] !== magic[i]) return false;
+  }
+  return true;
+}
+
+function isRfc1950ZlibAt(bytes: Uint8Array, off: number): boolean {
+  if (off + 8 > bytes.length) return false;
+  const b0 = bytes[off];
+  const b1 = bytes[off + 1];
+  return (
+    b0 === 0x78 &&
+    (b1 === 0x01 || b1 === 0x5e || b1 === 0x9c || b1 === 0xda) &&
+    ((b0 << 8) | b1) % 31 === 0
+  );
+}
+
+function isGzipAt(bytes: Uint8Array, off: number): boolean {
+  return off + 10 <= bytes.length && bytes[off] === 0x1f && bytes[off + 1] === 0x8b && bytes[off + 2] === 0x08;
+}
+
+function tryDecompressEmbeddedStream(
+  bytes: Uint8Array
+): { bytes: Uint8Array; kind: 'zlib' | 'gzip'; offset: number } | null {
+  if (bytes.length < 16) return null;
+  const scanLimit = Math.min(bytes.length - 12, 65536);
+  let zlibAttempts = 0;
+  let gzipAttempts = 0;
+  let best: { bytes: Uint8Array; kind: 'zlib' | 'gzip'; offset: number } | null = null;
+
+  for (let off = 0; off < scanLimit; off++) {
+    const b0 = bytes[off];
+    if (b0 !== 0x78 && b0 !== 0x1f) continue;
+
+    if (b0 === 0x78 && zlibAttempts < 32 && isRfc1950ZlibAt(bytes, off)) {
+      zlibAttempts++;
+      try {
+        const out = unzlibSync(bytes.subarray(off));
+        if (out.length >= 64 && (off === 0 || out.length >= (bytes.length - off) * 0.35)) {
+          if (!best || out.length > best.bytes.length) {
+            best = { bytes: out, kind: 'zlib', offset: off };
+            if (out.length >= 2048 || off === 0) return best;
+          }
+        }
+      } catch {
+        // False positive header or truncated chunk; continue scanning
+      }
+    } else if (b0 === 0x1f && gzipAttempts < 16 && isGzipAt(bytes, off)) {
+      gzipAttempts++;
+      try {
+        const out = gunzipSync(bytes.subarray(off));
+        if (out.length >= 64 && (off === 0 || out.length >= (bytes.length - off) * 0.35)) {
+          if (!best || out.length > best.bytes.length) {
+            best = { bytes: out, kind: 'gzip', offset: off };
+            if (out.length >= 2048 || off === 0) return best;
+          }
+        }
+      } catch {
+        // Not a valid gzip stream at this offset
+      }
+    }
+  }
+  return best;
+}
+
+function unwrapEmbeddedStreams(
+  bytes: Uint8Array
+): { bytes: Uint8Array; notes: string[]; decompressed: boolean } {
+  let cur = bytes;
+  const notes: string[] = [];
+  let decompressed = false;
+  for (let layer = 0; layer < 3; layer++) {
+    // Do not attempt to scan inside already-plain text files
+    if (hasTextFormatMagic(cur) && !isProbablyBinary(cur)) break;
+    const hit = tryDecompressEmbeddedStream(cur);
+    if (!hit) break;
+    cur = hit.bytes;
+    decompressed = true;
+    const loc = hit.offset > 0 ? ` بعد ترويسة ${hit.offset} بايت` : '';
+    notes.push(`تم فك ضغط ملف SDX (${hit.kind}${loc}) تلقائياً.`);
+  }
+  return { bytes: cur, notes, decompressed };
+}
+
+function findAsciiSequence(bytes: Uint8Array, pattern: string, maxOffset: number): number {
+  const limit = Math.min(bytes.length - pattern.length, maxOffset);
+  if (limit < 0) return -1;
+  const first = pattern.charCodeAt(0);
+  for (let i = 0; i <= limit; i++) {
+    if (bytes[i] !== first) continue;
+    let ok = true;
+    for (let j = 1; j < pattern.length; j++) {
+      if (bytes[i + j] !== pattern.charCodeAt(j)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
+function findEmbeddedTextOffset(
+  bytes: Uint8Array
+): { kind: 'satcodx' | 'xml' | 'json'; offset: number } | null {
+  const maxOff = Math.min(bytes.length - 8, 65536);
+  const candidates: Array<{ kind: 'satcodx' | 'xml' | 'json'; offset: number; priority: number }> = [];
+
+  const satcoOff = findAsciiSequence(bytes, 'SATCODX', maxOff);
+  if (satcoOff >= 0) {
+    candidates.push({ kind: 'satcodx', offset: satcoOff, priority: 100 });
+  }
+
+  const xmlPrologOff = findAsciiSequence(bytes, '<?xml', maxOff);
+  if (xmlPrologOff >= 0) {
+    candidates.push({ kind: 'xml', offset: xmlPrologOff, priority: 95 });
+  } else {
+    const xmlTags = ['<satellites', '<Satellites', '<channels', '<Channels', '<ChannelList', '<DB', '<GX', '<root', '<sat ', '<prog '];
+    for (const tag of xmlTags) {
+      const tagOff = findAsciiSequence(bytes, tag, maxOff);
+      if (tagOff >= 0) {
+        candidates.push({ kind: 'xml', offset: tagOff, priority: 85 });
+        break;
+      }
+    }
+  }
+
+  // Detect GX/StarSat SDX Mode 2 / Mode 2A JSON object or stream after optional binary header
+  const jsonKeyRe = /"(?:sat|tp|prog|ch|service|freq|name|list|tv|radio|hd|ver|version|transponder|satellite)[^"]*"\s*:/i;
+  const decoder = new TextDecoder('ascii', { fatal: false });
+  for (let i = 0; i <= maxOff; i++) {
+    const b = bytes[i];
+    if (b !== 0x7b && b !== 0x5b) continue; // '{' or '['
+    const peek = decoder.decode(bytes.subarray(i, Math.min(bytes.length, i + 180)));
+    if (jsonKeyRe.test(peek)) {
+      candidates.push({ kind: 'json', offset: i, priority: 90 });
+      break;
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.offset - b.offset || b.priority - a.priority);
+  return { kind: candidates[0].kind, offset: candidates[0].offset };
 }
 
 function shannonEntropy(bytes: Uint8Array): number {
@@ -333,7 +519,7 @@ function shannonEntropy(bytes: Uint8Array): number {
   return h;
 }
 
-function looksLikeArchiveBytes(bytes: Uint8Array): 'rar' | 'zip' | 'gz' | null {
+function looksLikeArchiveBytes(bytes: Uint8Array): 'rar' | 'zip' | 'gz' | 'zlib' | null {
   if (bytes.length < 7) return null;
   // RAR4 or RAR5 magic: Rar!\x1a\x07
   if (bytes[0] === 0x52 && bytes[1] === 0x61 && bytes[2] === 0x72 && bytes[3] === 0x21 && bytes[4] === 0x1a && bytes[5] === 0x07) {
@@ -346,6 +532,10 @@ function looksLikeArchiveBytes(bytes: Uint8Array): 'rar' | 'zip' | 'gz' | null {
   // GZIP magic: \x1f\x8b
   if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
     return 'gz';
+  }
+  // ZLIB magic (used by some compressed .sdx / .bin receiver lists)
+  if (isZlibHeader(bytes)) {
+    return 'zlib';
   }
   return null;
 }
@@ -412,6 +602,18 @@ async function unpackArchiveIfNeeded(
     const innerName = fileName.replace(/\.gz$/i, '') || 'channels.bin';
     warnings.push(`تم فك ضغط الملف (${innerName}) تلقائياً.`);
     return { fileName: innerName, bytes: decompressed, archiveSourceName: fileName, warnings };
+  }
+
+  if (kind === 'zlib') {
+    try {
+      const decompressed = unzlibSync(bytes);
+      if (decompressed.length > 64) {
+        warnings.push(`تم فك ضغط ملف (${fileName}) المضغوط بصيغة zlib تلقائياً.`);
+        return { fileName, bytes: decompressed, archiveSourceName: fileName, warnings };
+      }
+    } catch {
+      // false positive zlib header; continue reading raw bytes
+    }
   }
 
   if (kind === 'rar') {
@@ -656,10 +858,14 @@ function parseEnigmaBouquet(text: string, ext: string, providerName: string): { 
 }
 
 function parseXmlFile(text: string, providerName: string): { satellites: Satellite[]; channels: Channel[] } | null {
-  if (!text.trim().startsWith('<') || !/<(channel|prog|service|program|tp|sat|gx|tv)/i.test(text)) return null;
+  const start = text.indexOf('<');
+  const end = text.lastIndexOf('>');
+  if (start < 0 || end <= start) return null;
+  const sliced = text.slice(start, end + 1);
+  if (!/<(channel|prog|service|program|tp|sat|gx|tv)/i.test(sliced)) return null;
   try {
     const parser = new DOMParser();
-    const doc = parser.parseFromString(text, 'text/xml');
+    const doc = parser.parseFromString(sliced, 'text/xml');
     if (doc.querySelector('parsererror')) return null;
 
     const satellites: Satellite[] = [];
@@ -734,6 +940,7 @@ function parseXmlFile(text: string, providerName: string): { satellites: Satelli
         id: makeId('ch'),
         order: order++,
         name,
+        originalName: name,
         satelliteId: sat.id,
         satelliteName: sat.name,
         frequency: freq,
@@ -774,19 +981,37 @@ function parseSatcoDx(text: string, providerName: string): { satellites: Satelli
     const typeFlag = line.slice(28, 29).toUpperCase();
     const freqRaw = Number(line.slice(33, 42).trim());
     const polFlag = line.slice(42, 43);
-    const nameRaw = cleanDecodedText(line.slice(43, 51).length >= 3 && /^[A-Za-z0-9\u0600-\u06FF]/.test(line.slice(43, 51).trim()) ? line.slice(43, 51) + line.slice(115, 130) : line.slice(43, 68));
+    const shortName = line.slice(43, 51);
+    const extName = line.length >= 127 ? line.slice(115, 127) : '';
+    const rawName = (shortName + extName).trim() || line.slice(43, 68);
+    const srCol = Number(line.slice(69, 74).trim());
     const srMatch = line.match(/(\d{4,5})\s*[HVLR]?/g);
     const freq = freqRaw > 100000 ? Math.round(freqRaw / 1000) : Math.round(freqRaw) || 11000;
-    const srCandidate = srMatch ? Number(srMatch[srMatch.length - 1].replace(/\D/g, '')) : 27500;
+    const srCandidate =
+      srCol >= 1000 && srCol <= 65000
+        ? srCol
+        : srMatch
+        ? Number(srMatch[srMatch.length - 1].replace(/\D/g, ''))
+        : 27500;
     const sr = srCandidate >= 1000 && srCandidate <= 65000 ? srCandidate : 27500;
-    const name = cleanDecodedText(nameRaw.replace(/\s{2,}/g, ' '));
+    const name = cleanDecodedText(rawName.replace(/\s{2,}/g, ' '));
     if (!name || isLikelySatelliteOnlyName(name)) continue;
 
-    const sat = getOrCreateSatellite(satellites, satByName, satRaw || 'Nilesat 7°W');
+    // Extract orbital position from standard SatcoDX position column (e.g. "0070W" or "0130E")
+    let fallbackPos = '';
+    const posSlice = line.length >= 105 ? line.slice(98, 106) : '';
+    const posM = posSlice.match(/(\d{3})(\d)\s*([EWew])/);
+    if (posM) {
+      const deg = Number(posM[1]) + Number(posM[2]) / 10;
+      if (deg >= 0 && deg <= 180) fallbackPos = `${deg.toFixed(1)}°${posM[3].toUpperCase()}`;
+    }
+
+    const sat = getOrCreateSatellite(satellites, satByName, satRaw || 'Nilesat 7°W', fallbackPos);
     channels.push({
       id: makeId('ch'),
       order: order++,
       name,
+      originalName: name,
       satelliteId: sat.id,
       satelliteName: sat.name,
       frequency: freq,
@@ -799,6 +1024,332 @@ function parseSatcoDx(text: string, providerName: string): { satellites: Satelli
       favorite: false,
       locked: false,
       scrambled: false,
+    });
+  }
+
+  return channels.length > 0 ? { satellites, channels } : null;
+}
+
+function extractJsonObjectsFromStream(text: string): unknown[] {
+  const trimmed = text.replace(/\u0000/g, '').trim();
+  if (!trimmed) return [];
+  // Fast path: single valid JSON object or array
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const single = JSON.parse(trimmed);
+      return Array.isArray(single) ? single : [single];
+    } catch {
+      // Fall through to balanced-brace multi-object stream scanner (NDJSON / concatenated JSON)
+    }
+  }
+
+  const objects: unknown[] = [];
+  const len = trimmed.length;
+  let i = 0;
+
+  while (i < len) {
+    const startBrace = trimmed.indexOf('{', i);
+    const startBracket = trimmed.indexOf('[', i);
+    let start = -1;
+    let openCh = '{';
+    let closeCh = '}';
+    if (startBrace >= 0 && (startBracket < 0 || startBrace < startBracket)) {
+      start = startBrace;
+      openCh = '{';
+      closeCh = '}';
+    } else if (startBracket >= 0) {
+      start = startBracket;
+      openCh = '[';
+      closeCh = ']';
+    } else {
+      break;
+    }
+
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+    for (let j = start; j < len; j++) {
+      const ch = trimmed[j];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === openCh) {
+        depth++;
+      } else if (ch === closeCh) {
+        depth--;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+
+    if (end < 0) break;
+    const chunk = trimmed.slice(start, end + 1);
+    try {
+      const parsed = JSON.parse(chunk);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) objects.push(item);
+      } else if (parsed && typeof parsed === 'object') {
+        objects.push(parsed);
+      }
+    } catch {
+      // Skip malformed chunk and keep scanning
+    }
+    i = end + 1;
+  }
+
+  return objects;
+}
+
+function pickFirstProp(obj: Record<string, unknown>, keys: string[]): unknown {
+  for (const k of keys) {
+    if (k in obj && obj[k] !== undefined && obj[k] !== null && obj[k] !== '') {
+      return obj[k];
+    }
+  }
+  return undefined;
+}
+
+function parseSdxFreq(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (n > 100000000) return Math.round(n / 1000000);
+  if (n > 100000) return Math.round(n / 1000);
+  return Math.round(n);
+}
+
+function parseSdxSr(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 27500;
+  if (n > 100000) return Math.round(n / 1000);
+  const rounded = Math.round(n);
+  return rounded >= 500 && rounded <= 65000 ? rounded : 27500;
+}
+
+function parseSdxOrbitalPos(obj: Record<string, unknown>): string {
+  const rawPos = pickFirstProp(obj, ['position', 'pos', 'orbital', 'orbit', 'angle', 'longitude', 'lon', 'sat_pos', 'satPos', 'deg']);
+  if (rawPos === undefined) return '';
+  if (typeof rawPos === 'string') {
+    const detected = detectOrbitalPosition(rawPos);
+    if (detected) return detected;
+  }
+  const n = Number(rawPos);
+  if (!Number.isFinite(n)) return '';
+  const dirRaw = String(pickFirstProp(obj, ['dir', 'direction', 'ew', 'west_east', 'hemisphere']) || '').toUpperCase();
+  if (dirRaw === 'W' || dirRaw === '1') {
+    const deg = Math.abs(n) > 180 ? Math.abs(n) / 10 : Math.abs(n);
+    return deg <= 180 ? `${deg.toFixed(1)}°W` : '';
+  }
+  if (dirRaw === 'E' || dirRaw === '0') {
+    const deg = Math.abs(n) > 180 ? Math.abs(n) / 10 : Math.abs(n);
+    return deg <= 180 ? `${deg.toFixed(1)}°E` : '';
+  }
+  if (n < 0 && Math.abs(n) <= 180) return `${Math.abs(n).toFixed(1)}°W`;
+  if (n > 1800 && n <= 3600) return `${((3600 - n) / 10).toFixed(1)}°W`;
+  if (n > 180 && n <= 1800) return `${(n / 10).toFixed(1)}°E`;
+  if (n > 0 && n <= 180) return `${n.toFixed(1)}°E`;
+  return '';
+}
+
+function parseSdxJsonOrStream(
+  text: string,
+  providerName: string
+): { satellites: Satellite[]; channels: Channel[] } | null {
+  if (!text.includes('{') && !text.includes('[')) return null;
+  const roots = extractJsonObjectsFromStream(text);
+  if (roots.length === 0) return null;
+
+  const SAT_LIST_KEYS = ['satellites', 'sats', 'SatList', 'SAT', 'satellite_list', 't_sat', 'sat_list', 'satlist', 'satellites_list', 'SatelliteList', 'Satellites'];
+  const TP_LIST_KEYS = ['transponders', 'tps', 'TpList', 'TP', 'transponder_list', 't_tp', 'tp_list', 'tplist', 'TransponderList', 'Transponders'];
+  const CH_LIST_KEYS = ['channels', 'progs', 'programs', 'services', 'ProgList', 'ChannelList', 'tv', 'tv_list', 'TVList', 'TV', 'ch', 't_prog', 'ch_list', 'chan_list', 'prog_list', 'program_list', 'Programs', 'Channels', 'ServiceList', 'services_list', 'items'];
+  const RADIO_LIST_KEYS = ['radio', 'radio_list', 'RadioList', 'Radio'];
+
+  const satEntries: Array<Record<string, unknown>> = [];
+  const tpEntries: Array<Record<string, unknown>> = [];
+  const chEntries: Array<{ obj: Record<string, unknown>; forceRadio: boolean }> = [];
+
+  for (const root of roots) {
+    if (!root || typeof root !== 'object') continue;
+    const rec = root as Record<string, unknown>;
+    let matchedContainer = false;
+
+    for (const k of SAT_LIST_KEYS) {
+      if (Array.isArray(rec[k])) {
+        matchedContainer = true;
+        for (const item of rec[k] as unknown[]) {
+          if (item && typeof item === 'object') satEntries.push(item as Record<string, unknown>);
+        }
+      }
+    }
+    for (const k of TP_LIST_KEYS) {
+      if (Array.isArray(rec[k])) {
+        matchedContainer = true;
+        for (const item of rec[k] as unknown[]) {
+          if (item && typeof item === 'object') tpEntries.push(item as Record<string, unknown>);
+        }
+      }
+    }
+    for (const k of CH_LIST_KEYS) {
+      if (Array.isArray(rec[k])) {
+        matchedContainer = true;
+        for (const item of rec[k] as unknown[]) {
+          if (item && typeof item === 'object') chEntries.push({ obj: item as Record<string, unknown>, forceRadio: false });
+        }
+      }
+    }
+    for (const k of RADIO_LIST_KEYS) {
+      if (Array.isArray(rec[k])) {
+        matchedContainer = true;
+        for (const item of rec[k] as unknown[]) {
+          if (item && typeof item === 'object') chEntries.push({ obj: item as Record<string, unknown>, forceRadio: true });
+        }
+      }
+    }
+
+    if (matchedContainer) continue;
+
+    // Standalone stream object (NDJSON / StarSat SDX Mode 2A)
+    const objType = String(rec.type ?? rec.kind ?? rec.record_type ?? '').toLowerCase();
+    const hasFreq = pickFirstProp(rec, ['freq', 'frequency', 'tp_freq', 'Freq', 'Frequency', 'f']) !== undefined;
+    const hasSr = pickFirstProp(rec, ['sr', 'symbolRate', 'symbol_rate', 'symrate', 'sym_rate', 'SR', 'SymbolRate']) !== undefined;
+    const hasChName = pickFirstProp(rec, ['prog_name', 'ch_name', 'channel_name', 'service_name', 'ServiceName', 'ProgName', 'ChannelName', 's_name', 'str_name']) !== undefined;
+    const hasGenericName = pickFirstProp(rec, ['name', 'title', 'Name', 'Title', 'n']) !== undefined;
+    const hasPos = pickFirstProp(rec, ['position', 'pos', 'orbital', 'orbit', 'angle', 'longitude', 'lon', 'sat_pos', 'satPos', 'deg']) !== undefined;
+    const hasServiceId = pickFirstProp(rec, ['sid', 'service_id', 'ServiceId', 'vpid', 'video_pid', 'VideoPid', 'apid', 'audio_pid']) !== undefined;
+    const hasTpRef = pickFirstProp(rec, ['tp_id', 'tpId', 'tp_idx', 'tpIdx', 'transponder_id', 'transponderId', 'tp_no', 'tpNo']) !== undefined;
+
+    if (objType === 'sat' || objType === 'satellite' || (hasPos && !hasFreq && !hasServiceId && !hasChName)) {
+      satEntries.push(rec);
+    } else if (objType === 'tp' || objType === 'transponder' || (hasFreq && hasSr && !hasChName && !hasServiceId && !hasGenericName)) {
+      tpEntries.push(rec);
+    } else if (objType === 'tv' || objType === 'radio' || objType === 'channel' || objType === 'prog' || objType === 'service' || hasChName || (hasGenericName && (hasFreq || hasServiceId || hasTpRef))) {
+      chEntries.push({ obj: rec, forceRadio: objType === 'radio' });
+    }
+  }
+
+  if (chEntries.length === 0) return null;
+
+  const satellites: Satellite[] = [];
+  const satByName = new Map<string, Satellite>();
+  const satById = new Map<string, Satellite>();
+  const satPositional: Satellite[] = [];
+
+  for (let i = 0; i < satEntries.length; i++) {
+    const s = satEntries[i];
+    const rawName = String(
+      pickFirstProp(s, ['name', 'sat_name', 'SatName', 'satellite_name', 'satelliteName', 'Name', 'title', 's_name', 'n']) || ''
+    );
+    const pos = parseSdxOrbitalPos(s);
+    const label = cleanDecodedText(rawName) || (pos ? `Satellite ${pos}` : `Satellite ${i + 1}`);
+    const created = getOrCreateSatellite(satellites, satByName, label, pos);
+    satPositional.push(created);
+
+    const idVal = pickFirstProp(s, ['id', 'idx', 'index', 'sat_id', 'satId', 'sat_idx', 'satIdx', 'sat_no', 'satNo', 'no', 'num', 's_id']);
+    if (idVal !== undefined) satById.set(String(idVal), created);
+    if (!satById.has(String(i))) satById.set(String(i), created);
+  }
+
+  const tpById = new Map<string, { freq: number; sr: number; polar: Polarization; satId?: string }>();
+  const tpPositional: Array<{ freq: number; sr: number; polar: Polarization; satId?: string }> = [];
+  for (let i = 0; i < tpEntries.length; i++) {
+    const t = tpEntries[i];
+    const freq = parseSdxFreq(pickFirstProp(t, ['freq', 'frequency', 'tp_freq', 'Freq', 'Frequency', 'f']));
+    if (freq <= 0) continue;
+    const sr = parseSdxSr(pickFirstProp(t, ['sr', 'symbolRate', 'symbol_rate', 'symrate', 'sym_rate', 'SR', 'SymbolRate', 's']));
+    const polar = normalizePolar(String(pickFirstProp(t, ['polar', 'pol', 'polarity', 'polarization', 'Pol', 'Polar', 'p']) ?? 'H'));
+    const satRefRaw = pickFirstProp(t, ['sat_id', 'satId', 'satelliteId', 'satellite_id', 'sat_idx', 'satIdx', 'sat_no', 'satNo', 'sat', 'satellite', 's_id']);
+    const tpObj = { freq, sr, polar, satId: satRefRaw !== undefined ? String(satRefRaw) : undefined };
+    tpPositional.push(tpObj);
+
+    const tpIdRaw = pickFirstProp(t, ['id', 'idx', 'index', 'tp_id', 'tpId', 'tp_idx', 'tpIdx', 'tp_no', 'tpNo', 'no']);
+    if (tpIdRaw !== undefined) tpById.set(String(tpIdRaw), tpObj);
+    if (!tpById.has(String(i))) tpById.set(String(i), tpObj);
+  }
+
+  const channels: Channel[] = [];
+  let order = 1;
+
+  for (const { obj: item, forceRadio } of chEntries) {
+    const rawName = String(
+      pickFirstProp(item, ['name', 'title', 'prog_name', 'ch_name', 'channel_name', 'service_name', 'ServiceName', 'ProgName', 'ChannelName', 's_name', 'str_name', 'Name', 'Title', 'n']) || ''
+    );
+    const name = cleanDecodedText(rawName);
+    if (!name || isLikelySatelliteOnlyName(name)) continue;
+
+    const tpRefRaw = pickFirstProp(item, ['tp_id', 'tpId', 'tp_idx', 'tpIdx', 'transponder_id', 'transponderId', 'tp_no', 'tpNo', 'tp']);
+    const tp = tpRefRaw !== undefined ? tpById.get(String(tpRefRaw)) || tpPositional[Number(tpRefRaw)] : undefined;
+
+    const satRefRaw = pickFirstProp(item, ['sat_id', 'satId', 'satelliteId', 'satellite_id', 'sat_idx', 'satIdx', 'sat_no', 'satNo', 'sat', 's_id']);
+    const satNameRaw = pickFirstProp(item, ['satelliteName', 'sat_name', 'SatName', 'satellite', 'satellite_name']);
+
+    let sat: Satellite | undefined;
+    if (satRefRaw !== undefined) {
+      sat = satById.get(String(satRefRaw)) || satPositional[Number(satRefRaw)];
+    }
+    if (!sat && tp?.satId !== undefined) {
+      sat = satById.get(tp.satId) || satPositional[Number(tp.satId)];
+    }
+    if (!sat && satNameRaw !== undefined) {
+      sat = getOrCreateSatellite(satellites, satByName, String(satNameRaw));
+    }
+    if (!sat) {
+      sat = satPositional[0] || getOrCreateSatellite(satellites, satByName, 'Nilesat 7°W', '7.0°W');
+    }
+
+    const freq = parseSdxFreq(pickFirstProp(item, ['freq', 'frequency', 'tp_freq', 'Freq', 'Frequency', 'f'])) || tp?.freq || 0;
+    const srRaw = pickFirstProp(item, ['sr', 'symbolRate', 'symbol_rate', 'symrate', 'sym_rate', 'SR', 'SymbolRate', 's']);
+    const sr = srRaw !== undefined ? parseSdxSr(srRaw) : tp?.sr || 27500;
+    const polRaw = pickFirstProp(item, ['polar', 'pol', 'polarity', 'polarization', 'Pol', 'Polar', 'p']);
+    const polar = polRaw !== undefined ? normalizePolar(String(polRaw)) : tp?.polar || 'H';
+
+    const typeRaw = String(pickFirstProp(item, ['type', 'service_type', 'srv_type', 'tv_radio']) ?? '').toLowerCase();
+    const isRadio =
+      forceRadio ||
+      item.is_radio === true ||
+      item.is_radio === 1 ||
+      item.radio === true ||
+      item.radio === 1 ||
+      /radio|audio|^r$|^2$/.test(typeRaw) ||
+      detectType(name) === 'radio';
+
+    const favVal = pickFirstProp(item, ['favorite', 'fav', 'is_fav', 'isFav']);
+    const lockVal = pickFirstProp(item, ['locked', 'lock', 'is_lock', 'isLock']);
+    const scramVal = pickFirstProp(item, ['scrambled', 'scramble', 'cas', 'is_scramble', 'encrypt', 'encrypted']);
+    const sidVal = pickFirstProp(item, ['sid', 'service_id', 'ServiceId']);
+    const vpidVal = pickFirstProp(item, ['vpid', 'video_pid', 'VideoPid']);
+    const apidVal = pickFirstProp(item, ['apid', 'audio_pid', 'AudioPid']);
+
+    channels.push({
+      id: makeId('ch'),
+      order: order++,
+      name,
+      originalName: name,
+      satelliteId: sat.id,
+      satelliteName: sat.name,
+      frequency: freq,
+      symbolRate: sr,
+      polar,
+      type: isRadio ? 'radio' : 'tv',
+      quality: (typeof item.quality === 'string' && /^(HD|SD|UHD|4K)$/i.test(item.quality) ? (item.quality.toUpperCase() as ChannelQuality) : detectQuality(name)),
+      category: (typeof item.category === 'string' && item.category.trim() ? item.category.trim() : isRadio ? 'راديو' : guessCategory(name)),
+      provider: providerName,
+      favorite: favVal === true || favVal === 1 || favVal === '1',
+      locked: lockVal === true || lockVal === 1 || lockVal === '1',
+      scrambled: scramVal === true || scramVal === 1 || scramVal === '1',
+      sid: sidVal !== undefined ? String(sidVal) : undefined,
+      vpid: vpidVal !== undefined ? String(vpidVal) : undefined,
+      apid: apidVal !== undefined ? String(apidVal) : undefined,
     });
   }
 
@@ -1324,8 +1875,8 @@ function scanAlignedBinaryTables(
   const maxNameLen = isUtf16 ? 128 : 96;
   const minRun = opts?.minRun ?? 5;
 
-  // Step 1: Collect high-confidence string runs across the file (fast cap for huge dumps)
-  const scanLimit = Math.min(bytes.length, opts?.maxScanBytes ?? 8 * 1024 * 1024);
+  // Step 1: Collect high-confidence string runs across the file (covers full multi-satellite .sdx / .bin dumps up to 12MB)
+  const scanLimit = Math.min(bytes.length, opts?.maxScanBytes ?? 12 * 1024 * 1024);
   const candidates: BinaryCandidate[] = [];
 
   for (let i = 0; i < scanLimit - 4; i += step) {
@@ -1706,6 +2257,10 @@ export function inspectEncodings(bytes: Uint8Array, providerName = 'Esmail Galho
   const cached = encodingPreviewCache.get(bytes);
   if (cached) return cached;
 
+  // Unwrap header-wrapped GX zlib/gzip streams so Encoding Preview inspects the real payload
+  const unwrapped = unwrapEmbeddedStreams(bytes);
+  const effectiveBytes = unwrapped.bytes;
+
   const encodings: Array<{ id: Exclude<EncodingOption, 'auto'>; label: string }> = [
     { id: 'iso-8859-6', label: 'ISO-8859-6 (عربي قياسي للريسيفر)' },
     { id: 'windows-1256', label: 'Windows-1256 (عربي ويندوز)' },
@@ -1714,11 +2269,73 @@ export function inspectEncodings(bytes: Uint8Array, providerName = 'Esmail Galho
     { id: 'utf-16be', label: 'UTF-16 BE' },
   ];
 
+  // Never emit fake garbage previews on raw SQLite database files
+  if (isSqliteBytes(effectiveBytes)) {
+    const empty = encodings.map((enc) => ({
+      encoding: enc.id,
+      label: enc.label,
+      sampleNames: [],
+      arabicCount: 0,
+      totalFound: 0,
+      readabilityScore: 0,
+    }));
+    encodingPreviewCache.set(bytes, empty);
+    return empty;
+  }
+
   // Fast representative scan window (1.5MB) so encoding preview renders instantaneously even on large dumps
-  const fastBytes = bytes.length > 1536 * 1024 ? bytes.subarray(0, 1536 * 1024) : bytes;
+  const fastBytes = effectiveBytes.length > 1536 * 1024 ? effectiveBytes.subarray(0, 1536 * 1024) : effectiveBytes;
+  const embedded = findEmbeddedTextOffset(fastBytes);
   const items: EncodingPreviewItem[] = [];
 
   for (const enc of encodings) {
+    // Prefer embedded structured text (SDX Mode 2 JSON / XML / SatcoDX) when present
+    if (embedded) {
+      const slice = fastBytes.subarray(embedded.offset, Math.min(fastBytes.length, embedded.offset + 256 * 1024));
+      const text = decodeBytes(slice, enc.id);
+      let structRes: { satellites: Satellite[]; channels: Channel[] } | null = null;
+      if (embedded.kind === 'json') structRes = parseSdxJsonOrStream(text, providerName);
+      else if (embedded.kind === 'satcodx') structRes = parseSatcoDx(text, providerName);
+      else if (embedded.kind === 'xml') structRes = parseXmlFile(text, providerName);
+      if (structRes && structRes.channels.length > 0) {
+        let validUtf8Bonus = 0;
+        if (enc.id === 'utf-8') {
+          try {
+            new TextDecoder('utf-8', { fatal: true }).decode(slice);
+            validUtf8Bonus = 30;
+          } catch {
+            validUtf8Bonus = -20;
+          }
+        }
+        let sampleScoreSum = 0;
+        let alBonus = 0;
+        let mojibakePenalty = 0;
+        const sampleSlice = structRes.channels.slice(0, 20);
+        for (const ch of sampleSlice) {
+          const sc = scoreChannelName(ch.name);
+          if (sc > 0) sampleScoreSum += sc;
+          else mojibakePenalty += 12;
+          if (/(?:^|\s)ال[\u0621-\u064A]{2,}/.test(ch.name)) alBonus += 12;
+          if (/[\u00A1-\u00AF\u00B1-\u00B6\u00B8-\u00FF]/.test(ch.name)) mojibakePenalty += 15;
+        }
+        const arabicCount = structRes.channels.filter((c) => /[\u0621-\u064A]{2,}/.test(c.name)).length;
+        const avgStructScore = sampleScoreSum / Math.max(1, sampleSlice.length);
+        const readabilityScore = Math.max(
+          0,
+          Math.min(100, Math.round(avgStructScore + validUtf8Bonus + Math.min(alBonus, 24) - mojibakePenalty + Math.min(structRes.channels.length, 20)))
+        );
+        items.push({
+          encoding: enc.id,
+          label: enc.label,
+          sampleNames: structRes.channels.slice(0, 6).map((c) => c.name),
+          arabicCount,
+          totalFound: structRes.channels.length,
+          readabilityScore,
+        });
+        continue;
+      }
+    }
+
     const res = scanAlignedBinaryTables(fastBytes, enc.id, providerName, {
       maxScanBytes: 1536 * 1024,
       minRun: 3,
@@ -1734,8 +2351,8 @@ export function inspectEncodings(bytes: Uint8Array, providerName = 'Esmail Galho
         totalFound: res.channels.length,
         readabilityScore: Math.round(res.avgScore + res.arabicRatio * 40),
       });
-    } else {
-      // Try plain text decode sample
+    } else if (!isProbablyBinary(fastBytes) || hasTextFormatMagic(fastBytes)) {
+      // Try plain text decode sample only for genuinely non-binary / structured text files
       const text = decodeBytes(fastBytes.subarray(0, 12288), enc.id);
       const lines = text
         .split(/[\r\n\0]+/)
@@ -1749,6 +2366,15 @@ export function inspectEncodings(bytes: Uint8Array, providerName = 'Esmail Galho
         arabicCount,
         totalFound: lines.length,
         readabilityScore: lines.length > 0 ? Math.min(90, lines.length * 4 + arabicCount * 6) : 0,
+      });
+    } else {
+      items.push({
+        encoding: enc.id,
+        label: enc.label,
+        sampleNames: [],
+        arabicCount: 0,
+        totalFound: 0,
+        readabilityScore: 0,
       });
     }
   }
@@ -1838,10 +2464,42 @@ export function parseReceiverBytes(
   const ext = getFileExtension(fileName);
   const warnings = [...initialWarnings];
   const providerName = options.developerName.trim() || 'Esmail Galhoum';
-  const binary = isProbablyBinary(bytes);
+  const originalBytes = bytes;
+
+  // 0. Unwrap GX / StarSat header-wrapped zlib or gzip SDX streams (SDX Mode 1)
+  const unwrapped = unwrapEmbeddedStreams(bytes);
+  const workBytes = unwrapped.bytes;
+  if (unwrapped.notes.length > 0) {
+    warnings.push(...unwrapped.notes);
+  }
+
+  // 0b. Detect SQLite 3 database files cleanly (never emit random binary garbage!)
+  if (isSqliteBytes(workBytes)) {
+    warnings.push(
+      'هذا الملف هو قاعدة بيانات SQLite 3 وليس جدول SDX نصي أو ثنائي مباشر. يرجى تصدير قائمة القنوات بصيغة .xml أو .bin أو .sdx غير مشفّر من الريسيفر.'
+    );
+    return {
+      fileName,
+      fileExtension: ext,
+      archiveSourceName,
+      profileUsed: options.profile,
+      detectedFormat: 'قاعدة بيانات SQLite 3',
+      encodingUsed: options.encoding === 'auto' ? 'utf-8' : options.encoding,
+      satellites: [],
+      channels: [],
+      warnings,
+      rawBytes: originalBytes,
+      encryptedOrUnreadable: true,
+    };
+  }
+
+  const binary = isProbablyBinary(workBytes);
+  const embedded = findEmbeddedTextOffset(workBytes);
 
   const chosenEncoding: Exclude<EncodingOption, 'auto'> =
-    options.encoding === 'auto' ? autoPickEncoding(bytes) : options.encoding;
+    options.encoding === 'auto'
+      ? autoPickEncoding(embedded && embedded.offset > 0 ? workBytes.subarray(embedded.offset) : workBytes)
+      : options.encoding;
 
   let detectedFormat = 'ملف غير معروف';
   let result: { satellites: Satellite[]; channels: Channel[] } | null = null;
@@ -1850,16 +2508,32 @@ export function parseReceiverBytes(
   let binaryNameMaxLen: number | undefined;
   let usedEncoding: EncodingOption = chosenEncoding;
 
-  // 1. Try structured text formats first (XML, Enigma2 lamedb/.tv/.radio, SatcoDX, JSON, M3U, CSV/TXT)
+  // 1. Try structured text formats first (XML, Enigma2 lamedb/.tv/.radio, SatcoDX, GX SDX Mode 2/2A JSON stream, M3U, CSV/TXT)
+  // Also scan up to 64KB past optional binary wrapper headers for embedded SATCODX / XML / JSON streams!
   const hasUtf16Bom =
-    bytes.length >= 2 &&
-    ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff));
-  if (!binary || hasUtf16Bom || ext === 'xml' || ext === 'sdx' || ext === 'tv' || ext === 'radio' || /lamedb/i.test(fileName)) {
+    workBytes.length >= 2 &&
+    ((workBytes[0] === 0xff && workBytes[1] === 0xfe) || (workBytes[0] === 0xfe && workBytes[1] === 0xff));
+  const textMagic = hasTextFormatMagic(workBytes);
+
+  if (!binary || hasUtf16Bom || textMagic || embedded) {
     const tryStructuredText = (enc: Exclude<EncodingOption, 'auto'>) => {
-      const txt = decodeBytes(bytes, enc);
+      const targetSlice = embedded && embedded.offset > 0 ? workBytes.subarray(embedded.offset) : workBytes;
+      const txt = decodeBytes(targetSlice, enc);
       let parsedRes: { satellites: Satellite[]; channels: Channel[] } | null = null;
       let fmt = '';
-      if (options.profile === 'enigma2' || /lamedb/i.test(fileName)) {
+
+      if (embedded?.kind === 'satcodx') {
+        parsedRes = parseSatcoDx(txt, providerName);
+        if (parsedRes) fmt = embedded.offset > 0 ? 'SatcoDX (داخل SDX)' : 'SatcoDX';
+      } else if (embedded?.kind === 'json') {
+        parsedRes = parseSdxJsonOrStream(txt, providerName);
+        if (parsedRes) fmt = embedded.offset > 0 ? 'GX/StarSat SDX (JSON Stream)' : 'SDX JSON';
+      } else if (embedded?.kind === 'xml') {
+        parsedRes = parseXmlFile(txt, providerName);
+        if (parsedRes) fmt = options.profile === 'gx' ? 'GX XML' : 'XML Database';
+      }
+
+      if (!parsedRes && (options.profile === 'enigma2' || /lamedb/i.test(fileName))) {
         parsedRes = parseEnigmaLamedb(txt, providerName);
         if (parsedRes) fmt = 'Enigma2 lamedb';
       }
@@ -1876,6 +2550,11 @@ export function parseReceiverBytes(
         if (parsedRes) fmt = 'SatcoDX';
       }
       if (!parsedRes) {
+        parsedRes = parseSdxJsonOrStream(txt, providerName);
+        if (parsedRes) fmt = ext === 'sdx' ? 'GX/StarSat SDX (JSON Stream)' : 'JSON';
+      }
+      // Only allow generic CSV/TSV/TXT parsing on genuinely non-binary text files!
+      if (!parsedRes && !binary) {
         parsedRes = parseJsonOrCsvOrM3u(txt, ext, providerName);
         if (parsedRes) fmt = ext.toUpperCase() || 'قائمة نصية';
       }
@@ -1892,7 +2571,7 @@ export function parseReceiverBytes(
       if (options.encoding === 'auto') {
         let bestArCount = primaryStruct.res.channels.filter((c) => /[\u0621-\u064A]{2,}/.test(c.name)).length;
         if (bestArCount === 0) {
-          const retryEncs: Exclude<EncodingOption, 'auto'>[] = ['windows-1256', 'iso-8859-6', 'utf-16le', 'utf-16be'];
+          const retryEncs: Exclude<EncodingOption, 'auto'>[] = ['utf-8', 'windows-1256', 'iso-8859-6', 'utf-16le', 'utf-16be'];
           for (const retryEnc of retryEncs) {
             if (retryEnc === chosenEncoding) continue;
             try {
@@ -1912,13 +2591,50 @@ export function parseReceiverBytes(
           }
         }
       }
-    } else {
-      originalText = decodeBytes(bytes, chosenEncoding);
+    } else if (!binary) {
+      originalText = decodeBytes(workBytes, chosenEncoding);
     }
   }
 
-  // 2. Deep binary scan (strongly prefers genuine Arabic channel tables when encoding=auto!)
+  // 2. Deep binary scan (strongly prefers genuine multi-channel Arabic/English tables over tiny garbage runs!)
   if (!result) {
+    const entropy = shannonEntropy(workBytes);
+    const isGarbageDebris = (trial: NonNullable<ReturnType<typeof scanAlignedBinaryTables>>) => {
+      if (trial.channels.length >= 25) return false;
+      const hasFreq = trial.channels.some((c) => c.frequency >= 3000);
+      if (!hasFreq && trial.arabicCount < 3 && entropy > 7.0) return true;
+      if (!hasFreq && trial.channels.length <= 12 && entropy > 7.3) return true;
+      return false;
+    };
+
+    const scoreTrialRank = (trial: NonNullable<ReturnType<typeof scanAlignedBinaryTables>>, enc: Exclude<EncodingOption, 'auto'>) => {
+      let alBonus = 0;
+      let mojibakePenalty = 0;
+      let falseAnPenalty = 0;
+      for (const ch of trial.channels) {
+        if (/(?:^|\s)ال[\u0621-\u064A]{2,}/.test(ch.name)) alBonus += 6;
+        if (/(?:^|\s)ان[\u0621-\u064A]{2,}/.test(ch.name) && enc === 'windows-1256') falseAnPenalty += 3;
+        if (/[\u00A1-\u00AF\u00B1-\u00B6\u00B8-\u00FF]/.test(ch.name)) mojibakePenalty += 40;
+      }
+      const countBonus = Math.min(trial.channels.length, 3000) * 0.6;
+      const arBonus =
+        trial.arabicCount >= 5
+          ? 1200 + trial.arabicRatio * 800 + Math.min(trial.arabicCount, 500) * 3
+          : trial.arabicRatio * 120;
+      const satBonus = Math.min(trial.satellites.length, 60) * 8;
+      const freqBonus = trial.channels.some((c) => c.frequency >= 3000) ? 180 : 0;
+      return (
+        trial.avgScore +
+        countBonus +
+        arBonus +
+        Math.min(alBonus, 600) +
+        satBonus +
+        freqBonus -
+        mojibakePenalty -
+        Math.min(falseAnPenalty, 240)
+      );
+    };
+
     if (options.encoding === 'auto') {
       const trials: Exclude<EncodingOption, 'auto'>[] = ['iso-8859-6', 'windows-1256', 'utf-8', 'utf-16le', 'utf-16be'];
       let bestTrial: ReturnType<typeof scanAlignedBinaryTables> = null;
@@ -1926,30 +2642,9 @@ export function parseReceiverBytes(
       let bestRank = -1;
 
       for (const enc of trials) {
-        const trial = scanAlignedBinaryTables(bytes, enc, providerName);
-        if (!trial) continue;
-        // Count real Arabic "ال" prefix, penalize false "ان" mis-decode (0xE4=ل decoded as ن in windows-1256), and penalize Latin-1 mojibake
-        let alBonus = 0;
-        let mojibakePenalty = 0;
-        let falseAnPenalty = 0;
-        for (const ch of trial.channels) {
-          if (/(?:^|\s)ال[\u0621-\u064A]{2,}/.test(ch.name)) alBonus += 6;
-          if (/(?:^|\s)ان[\u0621-\u064A]{2,}/.test(ch.name) && enc === 'windows-1256') falseAnPenalty += 3;
-          if (/[àâçèéêëîïôùûüÀÂÇÈÉÊËÎÏÔÙÛÜ]/.test(ch.name)) mojibakePenalty += 40;
-        }
-        const arBonus =
-          trial.arabicCount >= 3
-            ? 1200 + trial.arabicRatio * 800 + Math.min(trial.arabicCount, 400) * 3
-            : trial.arabicRatio * 120;
-        const satBonus = Math.min(trial.satellites.length, 60) * 1.5;
-        const rank =
-          trial.avgScore +
-          Math.min(trial.channels.length, 800) * 0.15 +
-          arBonus +
-          Math.min(alBonus, 600) +
-          satBonus -
-          mojibakePenalty -
-          Math.min(falseAnPenalty, 240);
+        const trial = scanAlignedBinaryTables(workBytes, enc, providerName);
+        if (!trial || isGarbageDebris(trial)) continue;
+        const rank = scoreTrialRank(trial, enc);
         if (rank > bestRank) {
           bestRank = rank;
           bestTrial = trial;
@@ -1962,49 +2657,69 @@ export function parseReceiverBytes(
         usedEncoding = bestEnc;
         binaryRecordStride = bestTrial.stride || undefined;
         binaryNameMaxLen = bestTrial.maxNameLen;
-        detectedFormat = `جدول ثنائي (${ext ? '.' + ext : options.profile})`;
+        detectedFormat = unwrapped.decompressed
+          ? `جدول ثنائي مفكوك الضغط (${ext ? '.' + ext : options.profile})`
+          : `جدول ثنائي (${ext ? '.' + ext : options.profile})`;
       }
     } else {
-      let trial = scanAlignedBinaryTables(bytes, chosenEncoding, providerName, { minRun: 4 });
+      let trial = scanAlignedBinaryTables(workBytes, chosenEncoding, providerName, { minRun: 4 });
       if (!trial) {
-        // Retry slightly relaxed for sparse/mixed encoding tables
-        trial = scanAlignedBinaryTables(bytes, chosenEncoding, providerName, { minRun: 3, maxScanBytes: 12 * 1024 * 1024 });
+        trial = scanAlignedBinaryTables(workBytes, chosenEncoding, providerName, { minRun: 3, maxScanBytes: 12 * 1024 * 1024 });
+      }
+      if (trial && isGarbageDebris(trial)) {
+        trial = null;
+      }
+      // Also check if chosen encoding produced a tiny/weak result while another encoding holds the REAL full channel table!
+      if (!trial || trial.channels.length < 15) {
+        const fallbackEncs: Exclude<EncodingOption, 'auto'>[] = ['iso-8859-6', 'windows-1256', 'utf-8', 'utf-16le', 'utf-16be'];
+        let bestAlt: ReturnType<typeof scanAlignedBinaryTables> = null;
+        let bestAltEnc: Exclude<EncodingOption, 'auto'> | null = null;
+        let bestAltRank = trial ? scoreTrialRank(trial, chosenEncoding) : -1;
+        for (const fb of fallbackEncs) {
+          if (fb === chosenEncoding) continue;
+          const fbTrial = scanAlignedBinaryTables(workBytes, fb, providerName, { minRun: 3 });
+          if (!fbTrial || fbTrial.channels.length === 0 || isGarbageDebris(fbTrial)) continue;
+          const r = scoreTrialRank(fbTrial, fb);
+          if (
+            (!trial && fbTrial.channels.length > 0) ||
+            (fbTrial.channels.length >= Math.max(25, (trial?.channels.length || 0) * 3) && r > bestAltRank)
+          ) {
+            bestAlt = fbTrial;
+            bestAltEnc = fb;
+            bestAltRank = r;
+          }
+        }
+        if (bestAlt && bestAltEnc) {
+          trial = bestAlt;
+          usedEncoding = bestAltEnc;
+          warnings.push(
+            `الترميز (${chosenEncoding}) غير مناسب لهذا الملف، فتم عرض كامل القنوات تلقائياً بالترميز الأنسب (${bestAltEnc}).`
+          );
+        }
       }
       if (trial) {
         result = { satellites: trial.satellites, channels: trial.channels };
-        usedEncoding = chosenEncoding;
+        if (!warnings.some((w) => w.includes('غير مناسب لهذا الملف'))) {
+          usedEncoding = chosenEncoding;
+        }
         binaryRecordStride = trial.stride || undefined;
         binaryNameMaxLen = trial.maxNameLen;
-        detectedFormat = `جدول ثنائي (${ext ? '.' + ext : options.profile})`;
-      } else {
-        // Smart fallback so choosing a mismatched encoding NEVER wipes the user's channel table!
-        const fallbackEncs: Exclude<EncodingOption, 'auto'>[] = ['iso-8859-6', 'windows-1256', 'utf-8', 'utf-16le', 'utf-16be'];
-        for (const fb of fallbackEncs) {
-          if (fb === chosenEncoding) continue;
-          const fbTrial = scanAlignedBinaryTables(bytes, fb, providerName, { minRun: 3 });
-          if (fbTrial && fbTrial.channels.length > 0) {
-            result = { satellites: fbTrial.satellites, channels: fbTrial.channels };
-            usedEncoding = fb;
-            binaryRecordStride = fbTrial.stride || undefined;
-            binaryNameMaxLen = fbTrial.maxNameLen;
-            detectedFormat = `جدول ثنائي (${ext ? '.' + ext : options.profile})`;
-            warnings.push(
-              `الترميز (${chosenEncoding}) غير مناسب لهذا الملف، فتم عرض القنوات تلقائياً بالترميز الأنسب (${fb}).`
-            );
-            break;
-          }
-        }
+        detectedFormat = unwrapped.decompressed
+          ? `جدول ثنائي مفكوك الضغط (${ext ? '.' + ext : options.profile})`
+          : `جدول ثنائي (${ext ? '.' + ext : options.profile})`;
       }
     }
   }
 
   // 3. Check if file is encrypted / compressed proprietary firmware
   if (!result || result.channels.length === 0) {
-    const entropy = shannonEntropy(bytes);
-    const encryptedOrUnreadable = entropy > 7.4;
+    const entropy = shannonEntropy(workBytes);
+    const encryptedOrUnreadable = entropy > 7.2;
     if (encryptedOrUnreadable) {
       warnings.push(
-        'يبدو أن هذا الملف مشفّر أو مضغوط بصيغة خاصة بالريسيفر. يرجى تصدير ملف القنوات فقط (بصيغة .bin / .sdx / .xml / .service) أو تجربة ترميز آخر من زر «فحص ومعاينة الترميزات».'
+        ext === 'sdx'
+          ? 'ملف الـ SDX هذا مشفّر أو مضغوط بصيغة خاصة بأحد موديلات GX غير القياسية (لم يُعثر داخله على تيار zlib أو JSON أو XML أو SatcoDX مفتوح). جرّب تصدير قائمة القنوات بصيغة .bin أو .xml أو أرسل أول سطور الملف للمساعد لإضافة دعم هذا الموديل مباشرة.'
+          : 'يبدو أن هذا الملف مشفّر أو مضغوط بصيغة خاصة بالريسيفر. يرجى تصدير ملف القنوات فقط (بصيغة .bin / .sdx / .xml / .service) أو تجربة ترميز آخر من زر «فحص ومعاينة الترميزات».'
       );
     } else {
       warnings.push(
@@ -2021,7 +2736,7 @@ export function parseReceiverBytes(
       satellites: [],
       channels: [],
       warnings,
-      rawBytes: bytes,
+      rawBytes: originalBytes,
       originalText,
       encryptedOrUnreadable,
     };
@@ -2063,7 +2778,7 @@ export function parseReceiverBytes(
     satellites: result.satellites,
     channels: finalChannels,
     warnings,
-    rawBytes: bytes,
+    rawBytes: originalBytes,
     originalText,
     binaryRecordStride,
     binaryNameMaxLen,
