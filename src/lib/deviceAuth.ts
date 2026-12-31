@@ -485,6 +485,164 @@ export async function authenticateWithPhoneBiometric(
 }
 
 /* ============================================================================
+   Owner WebAuthn Passkey (Fingerprint / Face ID Login with Server Verification)
+============================================================================ */
+
+export async function registerOwnerPasskey(
+  appName: string,
+  ownerToken?: string | null
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const supported = await isBiometricSupported();
+  if (!supported) {
+    return { ok: false, error: 'هاتفك أو المتصفح الحالي لا يدعم مستشعر البصمة أو قفل الشاشة.' };
+  }
+
+  try {
+    const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (ownerToken) authHeaders.Authorization = `Bearer ${ownerToken}`;
+
+    const chResp = await fetch('/api/owner/passkey/register-challenge', {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders,
+    });
+    const chData = (await chResp.json().catch(() => ({}))) as { challenge?: string; error?: string };
+    if (!chResp.ok || !chData.challenge) {
+      return { ok: false, error: chData.error || 'تعذّر بدء تفعيل بصمة المدير.' };
+    }
+
+    const challengeBytes = base64UrlToBytes(chData.challenge);
+    const userIdBytes = new TextEncoder().encode('editsat-owner');
+    const userIdBuf = new ArrayBuffer(userIdBytes.length);
+    new Uint8Array(userIdBuf).set(userIdBytes);
+
+    const cred = (await navigator.credentials.create({
+      publicKey: {
+        challenge: challengeBytes,
+        rp: {
+          name: appName || 'EditSat',
+          id: window.location.hostname,
+        },
+        user: {
+          id: userIdBuf,
+          name: 'owner',
+          displayName: 'المدير',
+        },
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 },
+          { type: 'public-key', alg: -257 },
+        ],
+        authenticatorSelection: {
+          authenticatorAttachment: 'platform',
+          userVerification: 'required',
+          residentKey: 'preferred',
+        },
+        timeout: 60000,
+        attestation: 'none',
+      },
+    })) as PublicKeyCredential | null;
+
+    if (!cred) {
+      return { ok: false, error: 'لم يتم إنشاء بصمة المدير.' };
+    }
+
+    const response = cred.response as AuthenticatorAttestationResponse;
+    const spkiBuf = typeof response.getPublicKey === 'function' ? response.getPublicKey() : null;
+    const alg = typeof response.getPublicKeyAlgorithm === 'function' ? response.getPublicKeyAlgorithm() : -7;
+    if (!spkiBuf) {
+      return { ok: false, error: 'المتصفح لا يدعم حفظ بصمة المدير — استخدم Chrome أو Safari محدث.' };
+    }
+
+    const regResp = await fetch('/api/owner/passkey/register', {
+      method: 'POST',
+      credentials: 'include',
+      headers: authHeaders,
+      body: JSON.stringify({
+        challenge: chData.challenge,
+        credId: bytesToBase64Url(new Uint8Array(cred.rawId)),
+        publicKeySpki: bytesToBase64Url(new Uint8Array(spkiBuf)),
+        alg,
+      }),
+    });
+    const regData = (await regResp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!regResp.ok || !regData.ok) {
+      return { ok: false, error: regData.error || 'تعذّر حفظ بصمة المدير.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: mapWebAuthnError(err) };
+  }
+}
+
+export async function loginOwnerWithPasskey(): Promise<
+  { ok: true; token: string } | { ok: false; error: string }
+> {
+  const supported = await isBiometricSupported();
+  if (!supported) {
+    return { ok: false, error: 'هاتفك أو المتصفح الحالي لا يدعم الدخول بالبصمة.' };
+  }
+
+  try {
+    const chResp = await fetch('/api/owner/passkey/login-challenge', {
+      method: 'POST',
+      credentials: 'include',
+    });
+    const chData = (await chResp.json().catch(() => ({}))) as {
+      challenge?: string;
+      credId?: string;
+      error?: string;
+    };
+    if (!chResp.ok || !chData.challenge || !chData.credId) {
+      return { ok: false, error: chData.error || 'لم يتم تفعيل بصمة المدير بعد.' };
+    }
+
+    const assertion = (await navigator.credentials.get({
+      publicKey: {
+        challenge: base64UrlToBytes(chData.challenge),
+        rpId: window.location.hostname,
+        allowCredentials: [
+          {
+            type: 'public-key',
+            id: base64UrlToBytes(chData.credId),
+            transports: ['internal'],
+          },
+        ],
+        userVerification: 'required',
+        timeout: 60000,
+      },
+    })) as PublicKeyCredential | null;
+
+    if (!assertion) {
+      return { ok: false, error: 'تعذّر التحقق ببصمة المدير.' };
+    }
+
+    const resp = assertion.response as AuthenticatorAssertionResponse;
+    const verifyResp = await fetch('/api/owner/passkey/verify', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        credId: bytesToBase64Url(new Uint8Array(assertion.rawId)),
+        clientDataJSON: bytesToBase64Url(new Uint8Array(resp.clientDataJSON)),
+        authenticatorData: bytesToBase64Url(new Uint8Array(resp.authenticatorData)),
+        signature: bytesToBase64Url(new Uint8Array(resp.signature)),
+      }),
+    });
+    const verifyData = (await verifyResp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      token?: string;
+      error?: string;
+    };
+    if (!verifyResp.ok || !verifyData.ok || !verifyData.token) {
+      return { ok: false, error: verifyData.error || 'تعذّر تسجيل الدخول ببصمة المدير.' };
+    }
+    return { ok: true, token: verifyData.token };
+  } catch (err) {
+    return { ok: false, error: mapWebAuthnError(err) };
+  }
+}
+
+/* ============================================================================
    Partial Single-Character / Digit Access Code Search Helper
 ============================================================================ */
 

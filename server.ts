@@ -1997,6 +1997,558 @@ JSON فقط:
     res.json({ ok: true });
   });
 
+  // =========================================================================
+  // Owner WebAuthn Passkey (Biometric login instead of typing password)
+  // Uses Node crypto.verify with stored SPKI public key + single-use challenge
+  // =========================================================================
+  const OWNER_PASSKEY_FILE = path.join(__dirname, 'data', 'owner-passkey.json');
+  type OwnerPasskeyStore = {
+    credId: string;
+    publicKeySpki: string;
+    alg: number;
+    label: string;
+    createdAt: string;
+  };
+  const ownerPasskeyChallenges = new Map<string, { challenge: string; purpose: 'register' | 'login'; exp: number }>();
+
+  const readOwnerPasskey = (): OwnerPasskeyStore | null => {
+    try {
+      if (!fs.existsSync(OWNER_PASSKEY_FILE)) return null;
+      const raw = JSON.parse(fs.readFileSync(OWNER_PASSKEY_FILE, 'utf8')) as Partial<OwnerPasskeyStore>;
+      if (raw?.credId && raw?.publicKeySpki && (raw.alg === -7 || raw.alg === -257)) {
+        return {
+          credId: String(raw.credId),
+          publicKeySpki: String(raw.publicKeySpki),
+          alg: raw.alg,
+          label: String(raw.label || 'بصمة المدير'),
+          createdAt: String(raw.createdAt || ''),
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeOwnerPasskey = (store: OwnerPasskeyStore): void => {
+    const dir = path.dirname(OWNER_PASSKEY_FILE);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = `${OWNER_PASSKEY_FILE}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, OWNER_PASSKEY_FILE);
+    try {
+      fs.chmodSync(OWNER_PASSKEY_FILE, 0o600);
+    } catch {
+      // ignore
+    }
+  };
+
+  const createPasskeyChallenge = (purpose: 'register' | 'login'): string => {
+    const now = Date.now();
+    for (const [k, v] of ownerPasskeyChallenges) {
+      if (v.exp <= now) ownerPasskeyChallenges.delete(k);
+    }
+    const challenge = crypto.randomBytes(32).toString('base64url');
+    ownerPasskeyChallenges.set(challenge, { challenge, purpose, exp: now + 2 * 60 * 1000 });
+    return challenge;
+  };
+
+  const consumePasskeyChallenge = (challenge: string, purpose: 'register' | 'login'): boolean => {
+    const rec = ownerPasskeyChallenges.get(challenge);
+    if (!rec) return false;
+    ownerPasskeyChallenges.delete(challenge);
+    return rec.purpose === purpose && rec.exp > Date.now();
+  };
+
+  const b64uToBuf = (val: string): Buffer => {
+    const padded = val.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((val.length + 3) % 4);
+    return Buffer.from(padded, 'base64');
+  };
+
+  const requireOwner = (req: Request, res: Response): boolean => {
+    const token = extractOwnerToken(req);
+    if (!isValidOwnerToken(token)) {
+      res.status(401).json({ error: 'انتهت جلسة المالك. سجّل الدخول أولاً.' });
+      return false;
+    }
+    return true;
+  };
+
+  app.get('/api/owner/passkey-status', (_req: Request, res: Response) => {
+    const pk = readOwnerPasskey();
+    res.json({ registered: Boolean(pk), label: pk?.label || '' });
+  });
+
+  app.post('/api/owner/passkey/register-challenge', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    res.json({ challenge: createPasskeyChallenge('register') });
+  });
+
+  app.post('/api/owner/passkey/register', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    const challenge = typeof req.body?.challenge === 'string' ? req.body.challenge : '';
+    const credId = typeof req.body?.credId === 'string' ? req.body.credId.trim() : '';
+    const publicKeySpki = typeof req.body?.publicKeySpki === 'string' ? req.body.publicKeySpki.trim() : '';
+    const alg = Number(req.body?.alg);
+    if (!consumePasskeyChallenge(challenge, 'register')) {
+      res.status(400).json({ error: 'انتهت صلاحية التحدي. حاول مجدداً.' });
+      return;
+    }
+    if (!credId || credId.length > 512 || !publicKeySpki || publicKeySpki.length > 4096 || (alg !== -7 && alg !== -257)) {
+      res.status(400).json({ error: 'بيانات البصمة غير صالحة أو غير مدعومة في هذا المتصفح.' });
+      return;
+    }
+    try {
+      crypto.createPublicKey({ key: b64uToBuf(publicKeySpki), format: 'der', type: 'spki' });
+      writeOwnerPasskey({
+        credId,
+        publicKeySpki,
+        alg,
+        label: 'بصمة المدير',
+        createdAt: new Date().toISOString(),
+      });
+      res.json({ ok: true });
+    } catch {
+      res.status(400).json({ error: 'تعذّر التحقق من مفتاح البصمة.' });
+    }
+  });
+
+  app.delete('/api/owner/passkey', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    try {
+      if (fs.existsSync(OWNER_PASSKEY_FILE)) fs.unlinkSync(OWNER_PASSKEY_FILE);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'تعذّر حذف بصمة المدير.' });
+    }
+  });
+
+  app.post('/api/owner/passkey/login-challenge', (_req: Request, res: Response) => {
+    const pk = readOwnerPasskey();
+    if (!pk) {
+      res.status(404).json({ error: 'لم يتم تفعيل بصمة المدير بعد.' });
+      return;
+    }
+    res.json({ challenge: createPasskeyChallenge('login'), credId: pk.credId });
+  });
+
+  app.post('/api/owner/passkey/verify', (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const limitCheck = checkOwnerRateLimit(ip);
+    if (!limitCheck.allowed) {
+      res.status(429).json({ error: `تم تجاوز عدد المحاولات. انتظر ${limitCheck.retryAfterSec} ثانية.` });
+      return;
+    }
+    const pk = readOwnerPasskey();
+    if (!pk) {
+      res.status(404).json({ error: 'لم يتم تفعيل بصمة المدير بعد.' });
+      return;
+    }
+    const credId = typeof req.body?.credId === 'string' ? req.body.credId : '';
+    const clientDataJSON = typeof req.body?.clientDataJSON === 'string' ? req.body.clientDataJSON : '';
+    const authenticatorData = typeof req.body?.authenticatorData === 'string' ? req.body.authenticatorData : '';
+    const signature = typeof req.body?.signature === 'string' ? req.body.signature : '';
+    if (!credId || credId !== pk.credId || !clientDataJSON || !authenticatorData || !signature) {
+      recordOwnerFailedAttempt(ip);
+      res.status(401).json({ error: 'بصمة المدير غير مطابقة.' });
+      return;
+    }
+    try {
+      const clientBuf = b64uToBuf(clientDataJSON);
+      const clientObj = JSON.parse(clientBuf.toString('utf8')) as { type?: string; challenge?: string };
+      if (clientObj.type !== 'webauthn.get' || !clientObj.challenge || !consumePasskeyChallenge(clientObj.challenge, 'login')) {
+        recordOwnerFailedAttempt(ip);
+        res.status(401).json({ error: 'انتهت صلاحية التحقق. حاول مجدداً.' });
+        return;
+      }
+      const authBuf = b64uToBuf(authenticatorData);
+      if (authBuf.length < 37 || (authBuf[32] & 0x01) === 0) {
+        recordOwnerFailedAttempt(ip);
+        res.status(401).json({ error: 'لم يتم تأكيد حضور المستخدم بالبصمة.' });
+        return;
+      }
+      const clientHash = crypto.createHash('sha256').update(clientBuf).digest();
+      const signedData = Buffer.concat([authBuf, clientHash]);
+      const sigBuf = b64uToBuf(signature);
+      const keyObj = crypto.createPublicKey({ key: b64uToBuf(pk.publicKeySpki), format: 'der', type: 'spki' });
+      const valid = crypto.verify('sha256', signedData, keyObj, sigBuf);
+      if (!valid) {
+        recordOwnerFailedAttempt(ip);
+        res.status(401).json({ error: 'تعذّر التحقق من توقيع البصمة.' });
+        return;
+      }
+      ownerLoginAttempts.delete(ip);
+      const token = issueOwnerToken();
+      setOwnerSessionCookie(req, res, token);
+      res.json({ ok: true, token });
+    } catch {
+      recordOwnerFailedAttempt(ip);
+      res.status(401).json({ error: 'تعذّر التحقق من بصمة المدير.' });
+    }
+  });
+
+  // =========================================================================
+  // Server-side Owner Access Codes Vault (No Google sync required!)
+  // Strictly owner-authenticated for list/create/update/delete; public verify
+  // checks ONE exact codeHash at a time with rate limiting.
+  // =========================================================================
+  const CODES_VAULT_FILE = path.join(__dirname, 'data', 'access-codes.json');
+
+  type StoredAccessCode = {
+    codeHash: string;
+    plainCode?: string;
+    mask: string;
+    label: string;
+    active: boolean;
+    expiresAt: string | null;
+    deviceId: string;
+    deviceFingerprint: string;
+    deviceLabel: string;
+    passkeyCredId: string;
+    passkeyLabel: string;
+    boundIp: string;
+    lastIp: string;
+    receiverType: string;
+    durationDays: number | null;
+    renewCount: number;
+    lastRenewedAt: string | null;
+    lastUsedAt: string | null;
+    createdAt: string;
+    updatedAt: string | null;
+    createdBy: string;
+  };
+
+  const readCodesVault = (): StoredAccessCode[] => {
+    try {
+      if (!fs.existsSync(CODES_VAULT_FILE)) return [];
+      const raw = JSON.parse(fs.readFileSync(CODES_VAULT_FILE, 'utf8'));
+      return Array.isArray(raw) ? (raw as StoredAccessCode[]) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const writeCodesVault = (codes: StoredAccessCode[]): void => {
+    const dir = path.dirname(CODES_VAULT_FILE);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = `${CODES_VAULT_FILE}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(codes, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, CODES_VAULT_FILE);
+    try {
+      fs.chmodSync(CODES_VAULT_FILE, 0o600);
+    } catch {
+      // ignore
+    }
+  };
+
+  const isHex64 = (s: unknown): s is string => typeof s === 'string' && /^[a-f0-9]{64}$/i.test(s);
+
+  app.get('/api/owner/codes', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    const list = readCodesVault().sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    res.json({ codes: list });
+  });
+
+  app.post('/api/owner/codes', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    const incoming = Array.isArray(req.body?.codes) ? req.body.codes : [];
+    if (incoming.length === 0 || incoming.length > 50) {
+      res.status(400).json({ error: 'بيانات الأكواد غير صالحة.' });
+      return;
+    }
+    const existing = readCodesVault();
+    const byHash = new Map(existing.map((c) => [c.codeHash, c]));
+    const nowIso = new Date().toISOString();
+    for (const raw of incoming) {
+      if (!isHex64(raw?.codeHash)) continue;
+      const hash = raw.codeHash.toLowerCase();
+      byHash.set(hash, {
+        codeHash: hash,
+        plainCode: typeof raw.plainCode === 'string' ? raw.plainCode.slice(0, 64) : '',
+        mask: typeof raw.mask === 'string' ? raw.mask.slice(0, 32) : '••••',
+        label: typeof raw.label === 'string' ? raw.label.slice(0, 80) : 'مستخدم',
+        active: raw.active !== false,
+        expiresAt: typeof raw.expiresAt === 'string' && raw.expiresAt ? raw.expiresAt : null,
+        deviceId: '',
+        deviceFingerprint: '',
+        deviceLabel: '',
+        passkeyCredId: '',
+        passkeyLabel: '',
+        boundIp: '',
+        lastIp: '',
+        receiverType: typeof raw.receiverType === 'string' ? raw.receiverType.slice(0, 60) : 'الكل',
+        durationDays: typeof raw.durationDays === 'number' && Number.isFinite(raw.durationDays) ? raw.durationDays : null,
+        renewCount: 0,
+        lastRenewedAt: null,
+        lastUsedAt: null,
+        createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : nowIso,
+        updatedAt: nowIso,
+        createdBy: 'owner',
+      });
+    }
+    const updated = Array.from(byHash.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    writeCodesVault(updated);
+    res.json({ ok: true, codes: updated });
+  });
+
+  app.post('/api/owner/codes/import', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    const incoming = Array.isArray(req.body?.codes) ? req.body.codes : [];
+    if (incoming.length === 0 || incoming.length > 500) {
+      res.status(400).json({ error: 'بيانات الأكواد المستوردة غير صالحة.' });
+      return;
+    }
+    const existing = readCodesVault();
+    const byHash = new Map(existing.map((c) => [c.codeHash, c]));
+    const nowIso = new Date().toISOString();
+    let importedCount = 0;
+    for (const raw of incoming) {
+      if (!isHex64(raw?.codeHash)) continue;
+      const hash = raw.codeHash.toLowerCase();
+      if (byHash.has(hash)) continue;
+      byHash.set(hash, {
+        codeHash: hash,
+        plainCode: typeof raw.plainCode === 'string' ? raw.plainCode.slice(0, 64) : '',
+        mask: typeof raw.mask === 'string' ? raw.mask.slice(0, 32) : '••••',
+        label: typeof raw.label === 'string' ? raw.label.slice(0, 80) : 'مستخدم',
+        active: raw.active !== false,
+        expiresAt: typeof raw.expiresAt === 'string' && raw.expiresAt ? raw.expiresAt : null,
+        deviceId: typeof raw.deviceId === 'string' ? raw.deviceId.slice(0, 128) : '',
+        deviceFingerprint: typeof raw.deviceFingerprint === 'string' ? raw.deviceFingerprint.slice(0, 128) : '',
+        deviceLabel: typeof raw.deviceLabel === 'string' ? raw.deviceLabel.slice(0, 120) : '',
+        passkeyCredId: typeof raw.passkeyCredId === 'string' ? raw.passkeyCredId.slice(0, 512) : '',
+        passkeyLabel: typeof raw.passkeyLabel === 'string' ? raw.passkeyLabel.slice(0, 80) : '',
+        boundIp: typeof raw.boundIp === 'string' ? raw.boundIp.slice(0, 64) : '',
+        lastIp: typeof raw.lastIp === 'string' ? raw.lastIp.slice(0, 64) : '',
+        receiverType: typeof raw.receiverType === 'string' ? raw.receiverType.slice(0, 60) : 'الكل',
+        durationDays: typeof raw.durationDays === 'number' && Number.isFinite(raw.durationDays) ? raw.durationDays : null,
+        renewCount: typeof raw.renewCount === 'number' && Number.isFinite(raw.renewCount) ? raw.renewCount : 0,
+        lastRenewedAt: typeof raw.lastRenewedAt === 'string' && raw.lastRenewedAt ? raw.lastRenewedAt : null,
+        lastUsedAt: typeof raw.lastUsedAt === 'string' && raw.lastUsedAt ? raw.lastUsedAt : null,
+        createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : nowIso,
+        updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : nowIso,
+        createdBy: typeof raw.createdBy === 'string' ? raw.createdBy.slice(0, 128) : 'legacy',
+      });
+      importedCount += 1;
+    }
+    const updated = Array.from(byHash.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    if (importedCount > 0) writeCodesVault(updated);
+    res.json({ ok: true, importedCount, codes: updated });
+  });
+
+  app.post('/api/owner/codes/bulk-extend', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    const daysToAdd = Math.floor(Number(req.body?.daysToAdd));
+    const scope = req.body?.scope === 'active' ? 'active' : 'all';
+    if (!Number.isFinite(daysToAdd) || daysToAdd < 1 || daysToAdd > 3650) {
+      res.status(400).json({ error: 'أدخل مدة صحيحة للتجديد.' });
+      return;
+    }
+    const nowMs = Date.now();
+    const addedMs = daysToAdd * 86400_000;
+    const nowIso = new Date().toISOString();
+    let count = 0;
+    const updated = readCodesVault().map((c) => {
+      if (scope === 'active' && !c.active) return c;
+      count += 1;
+      const baseMs = c.expiresAt && new Date(c.expiresAt).getTime() > nowMs ? new Date(c.expiresAt).getTime() : nowMs;
+      return {
+        ...c,
+        expiresAt: new Date(baseMs + addedMs).toISOString(),
+        active: true,
+        durationDays: daysToAdd,
+        renewCount: (c.renewCount || 0) + 1,
+        lastRenewedAt: nowIso,
+        updatedAt: nowIso,
+      };
+    });
+    writeCodesVault(updated);
+    res.json({ ok: true, count, codes: updated });
+  });
+
+  app.post('/api/owner/codes/unlink-all', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    const nowIso = new Date().toISOString();
+    let count = 0;
+    const updated = readCodesVault().map((c) => {
+      if (c.deviceId || c.deviceFingerprint || c.boundIp || c.passkeyCredId) count += 1;
+      return {
+        ...c,
+        deviceId: '',
+        deviceFingerprint: '',
+        deviceLabel: '',
+        boundIp: '',
+        passkeyCredId: '',
+        passkeyLabel: '',
+        updatedAt: nowIso,
+      };
+    });
+    writeCodesVault(updated);
+    res.json({ ok: true, count, codes: updated });
+  });
+
+  app.post('/api/owner/codes/bulk-delete', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    const hashes = new Set<string>(
+      (Array.isArray(req.body?.codeHashes) ? req.body.codeHashes : []).filter(isHex64).map((h: string) => h.toLowerCase())
+    );
+    const updated = readCodesVault().filter((c) => !hashes.has(c.codeHash));
+    writeCodesVault(updated);
+    res.json({ ok: true, codes: updated });
+  });
+
+  app.patch('/api/owner/codes/:codeHash', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    const hash = req.params.codeHash?.toLowerCase();
+    if (!isHex64(hash)) {
+      res.status(400).json({ error: 'معرّف الكود غير صالح.' });
+      return;
+    }
+    const list = readCodesVault();
+    const idx = list.findIndex((c) => c.codeHash === hash);
+    if (idx === -1) {
+      res.status(404).json({ error: 'الكود غير موجود.' });
+      return;
+    }
+    const cur = list[idx];
+    const b = req.body || {};
+    const next: StoredAccessCode = {
+      ...cur,
+      active: typeof b.active === 'boolean' ? b.active : cur.active,
+      expiresAt: b.expiresAt === null ? null : typeof b.expiresAt === 'string' ? b.expiresAt : cur.expiresAt,
+      durationDays:
+        b.durationDays === null
+          ? null
+          : typeof b.durationDays === 'number' && Number.isFinite(b.durationDays)
+          ? b.durationDays
+          : cur.durationDays,
+      renewCount: typeof b.renewCount === 'number' && Number.isFinite(b.renewCount) ? b.renewCount : cur.renewCount,
+      lastRenewedAt: typeof b.lastRenewedAt === 'string' ? b.lastRenewedAt : cur.lastRenewedAt,
+      label: typeof b.label === 'string' ? b.label.slice(0, 80) : cur.label,
+      receiverType: typeof b.receiverType === 'string' ? b.receiverType.slice(0, 60) : cur.receiverType,
+      deviceId: typeof b.deviceId === 'string' ? b.deviceId.slice(0, 128) : cur.deviceId,
+      deviceFingerprint: typeof b.deviceFingerprint === 'string' ? b.deviceFingerprint.slice(0, 128) : cur.deviceFingerprint,
+      deviceLabel: typeof b.deviceLabel === 'string' ? b.deviceLabel.slice(0, 120) : cur.deviceLabel,
+      passkeyCredId: typeof b.passkeyCredId === 'string' ? b.passkeyCredId.slice(0, 512) : cur.passkeyCredId,
+      passkeyLabel: typeof b.passkeyLabel === 'string' ? b.passkeyLabel.slice(0, 80) : cur.passkeyLabel,
+      boundIp: typeof b.boundIp === 'string' ? b.boundIp.slice(0, 64) : cur.boundIp,
+      updatedAt: new Date().toISOString(),
+    };
+    list[idx] = next;
+    writeCodesVault(list);
+    res.json({ ok: true, code: next });
+  });
+
+  app.delete('/api/owner/codes/:codeHash', (req: Request, res: Response) => {
+    if (!requireOwner(req, res)) return;
+    const hash = req.params.codeHash?.toLowerCase();
+    if (!isHex64(hash)) {
+      res.status(400).json({ error: 'معرّف الكود غير صالح.' });
+      return;
+    }
+    const updated = readCodesVault().filter((c) => c.codeHash !== hash);
+    writeCodesVault(updated);
+    res.json({ ok: true, codes: updated });
+  });
+
+  // Public single-code login verification (rate-limited, never lists codes)
+  app.post('/api/codes/verify', (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const limitCheck = checkOwnerRateLimit(ip);
+    if (!limitCheck.allowed) {
+      res.status(429).json({ found: true, ok: false, error: `تم تجاوز عدد المحاولات. انتظر ${limitCheck.retryAfterSec} ثانية.` });
+      return;
+    }
+    const hash = typeof req.body?.codeHash === 'string' ? req.body.codeHash.toLowerCase() : '';
+    if (!isHex64(hash)) {
+      res.json({ found: false });
+      return;
+    }
+    const list = readCodesVault();
+    const idx = list.findIndex((c) => c.codeHash === hash);
+    if (idx === -1) {
+      res.json({ found: false });
+      return;
+    }
+    const rec = list[idx];
+    if (!rec.active) {
+      res.status(403).json({ found: true, ok: false, error: 'تم إيقاف هذا الكود من الإدارة.' });
+      return;
+    }
+    if (rec.expiresAt && new Date(rec.expiresAt).getTime() < Date.now()) {
+      res.status(403).json({ found: true, ok: false, error: 'انتهت صلاحية الكود.' });
+      return;
+    }
+    const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId.slice(0, 128) : '';
+    const deviceFingerprint = typeof req.body?.deviceFingerprint === 'string' ? req.body.deviceFingerprint.slice(0, 128) : '';
+    const deviceLabel = typeof req.body?.deviceLabel === 'string' ? req.body.deviceLabel.slice(0, 120) : '';
+    const verifiedPasskeyCredId = typeof req.body?.verifiedPasskeyCredId === 'string' ? req.body.verifiedPasskeyCredId : '';
+
+    if (rec.deviceFingerprint) {
+      if (rec.deviceFingerprint !== deviceFingerprint) {
+        res.status(403).json({ found: true, ok: false, error: 'هذا الكود مرتبط بهاتف آخر ولا يمكن استخدامه على هذا الجهاز.' });
+        return;
+      }
+    } else if (rec.deviceId && rec.deviceId !== deviceId) {
+      res.status(403).json({ found: true, ok: false, error: 'هذا الكود مرتبط بهاتف آخر.' });
+      return;
+    }
+
+    if (verifiedPasskeyCredId && rec.passkeyCredId && rec.passkeyCredId !== verifiedPasskeyCredId) {
+      res.status(403).json({ found: true, ok: false, error: 'بصمة الهاتف غير مطابقة لهذا الكود.' });
+      return;
+    }
+
+    const updatedRec: StoredAccessCode = {
+      ...rec,
+      deviceId: deviceId || rec.deviceId,
+      deviceFingerprint: rec.deviceFingerprint || deviceFingerprint,
+      deviceLabel: deviceLabel || rec.deviceLabel,
+      lastUsedAt: new Date().toISOString(),
+    };
+    list[idx] = updatedRec;
+    writeCodesVault(list);
+    res.json({
+      found: true,
+      ok: true,
+      record: {
+        codeHash: updatedRec.codeHash,
+        mask: updatedRec.mask,
+        label: updatedRec.label,
+        expiresAt: updatedRec.expiresAt,
+        durationDays: updatedRec.durationDays,
+        receiverType: updatedRec.receiverType,
+        deviceLabel: updatedRec.deviceLabel,
+        passkeyCredId: updatedRec.passkeyCredId,
+      },
+    });
+  });
+
+  app.post('/api/codes/passkey', (req: Request, res: Response) => {
+    const hash = typeof req.body?.codeHash === 'string' ? req.body.codeHash.toLowerCase() : '';
+    const deviceFingerprint = typeof req.body?.deviceFingerprint === 'string' ? req.body.deviceFingerprint : '';
+    const passkeyCredId = typeof req.body?.passkeyCredId === 'string' ? req.body.passkeyCredId.slice(0, 512) : '';
+    const passkeyLabel = typeof req.body?.passkeyLabel === 'string' ? req.body.passkeyLabel.slice(0, 80) : 'بصمة الهاتف';
+    if (!isHex64(hash) || !passkeyCredId) {
+      res.status(400).json({ error: 'بيانات غير صالحة.' });
+      return;
+    }
+    const list = readCodesVault();
+    const idx = list.findIndex((c) => c.codeHash === hash);
+    if (idx === -1) {
+      res.json({ found: false });
+      return;
+    }
+    const rec = list[idx];
+    if (rec.deviceFingerprint && rec.deviceFingerprint !== deviceFingerprint) {
+      res.status(403).json({ error: 'الجهاز غير مطابق.' });
+      return;
+    }
+    list[idx] = { ...rec, passkeyCredId, passkeyLabel, lastUsedAt: new Date().toISOString() };
+    writeCodesVault(list);
+    res.json({ found: true, ok: true });
+  });
+
   /**
    * Ultra-Fast ChatGPT / Copilot / Meta AI-style Streaming Assistant.
    * Accepts text, images, PDFs, and channel/text file payloads with zero proxy buffering.

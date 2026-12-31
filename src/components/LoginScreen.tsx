@@ -6,6 +6,7 @@ import {
   computePhoneIdentity,
   isBiometricSupported,
   loadLocalPasskeyMeta,
+  loginOwnerWithPasskey,
   registerPhoneBiometric,
   restoreLocalPasskeyMeta,
   type LocalPasskeyMeta,
@@ -61,6 +62,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [ownerConfirmPassword, setOwnerConfirmPassword] = useState('');
   const [showOwnerPw, setShowOwnerPw] = useState(false);
   const [ownerLoading, setOwnerLoading] = useState(false);
+  const [ownerPasskeyRegistered, setOwnerPasskeyRegistered] = useState(false);
 
   const tapCountRef = useRef(0);
   const tapTimerRef = useRef<number | null>(null);
@@ -84,6 +86,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     restoreLocalPasskeyMeta()
       .then((m) => {
         if (m) setPasskeyMeta(m);
+      })
+      .catch(() => {});
+    fetch('/api/owner/passkey-status', { credentials: 'include' })
+      .then((r) => r.json())
+      .then((d: { registered?: boolean }) => {
+        setOwnerPasskeyRegistered(Boolean(d?.registered));
       })
       .catch(() => {});
 
@@ -124,6 +132,94 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     fallbackMask: string,
     options?: { verifiedPasskeyCredId?: string }
   ): Promise<boolean> => {
+    // Bind strictly to the physical phone (hardware/OS fingerprint across browsers — NO IP check)
+    const phone = await computePhoneIdentity();
+    const localMeta = loadLocalPasskeyMeta();
+
+    // 1) Check server-side owner codes vault first (no Google sync required)
+    try {
+      const vaultResp = await fetch('/api/codes/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          codeHash,
+          deviceId: phone.deviceId,
+          deviceFingerprint: phone.deviceFingerprint,
+          deviceLabel: phone.deviceLabel,
+          verifiedPasskeyCredId: options?.verifiedPasskeyCredId || '',
+        }),
+      });
+      const vaultData = (await vaultResp.json().catch(() => ({}))) as {
+        found?: boolean;
+        ok?: boolean;
+        error?: string;
+        record?: {
+          codeHash: string;
+          mask?: string;
+          label?: string;
+          expiresAt?: string | null;
+          durationDays?: number | null;
+          receiverType?: string;
+          deviceLabel?: string;
+          passkeyCredId?: string;
+        };
+      };
+      if (vaultData.found) {
+        if (!vaultData.ok || !vaultData.record) {
+          setError(vaultData.error || 'كود الدخول غير صالح.');
+          return false;
+        }
+        const rec = vaultData.record;
+        let passkeyActive = Boolean(
+          options?.verifiedPasskeyCredId ||
+            (rec.passkeyCredId && localMeta?.codeHash === codeHash && localMeta.credId === rec.passkeyCredId)
+        );
+        if (!options?.verifiedPasskeyCredId && !rec.passkeyCredId) {
+          try {
+            const supported = bioSupported || (await isBiometricSupported());
+            if (supported) {
+              const bioRes = await registerPhoneBiometric({
+                codeHash,
+                userLabel: rec.label || 'مستخدم',
+                appName: config.appName || 'EditSat',
+              });
+              if (bioRes.ok) {
+                await fetch('/api/codes/passkey', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    codeHash,
+                    deviceFingerprint: phone.deviceFingerprint,
+                    passkeyCredId: bioRes.meta.credId,
+                    passkeyLabel: bioRes.meta.label,
+                  }),
+                }).catch(() => {});
+                setPasskeyMeta(bioRes.meta);
+                passkeyActive = true;
+              }
+            }
+          } catch {
+            // Proceed into app even if user cancels or browser blocks WebAuthn
+          }
+        }
+        onAuthenticated({
+          mode: 'code',
+          label: rec.label || 'مستخدم',
+          codeHash,
+          mask: rec.mask || fallbackMask,
+          expiresAt: rec.expiresAt ?? null,
+          durationDays: typeof rec.durationDays === 'number' ? rec.durationDays : null,
+          receiverType: rec.receiverType || 'الكل',
+          deviceLabel: phone.deviceLabel || rec.deviceLabel,
+          passkeyEnabled: passkeyActive,
+        });
+        return true;
+      }
+    } catch {
+      // Fall through to legacy Firestore lookup if vault endpoint is unreachable
+    }
+
+    // 2) Seamless fallback for older Firestore-stored codes
     const ref = doc(db, 'accessCodes', codeHash);
     const snap = await getDoc(ref);
     if (!snap.exists()) {
@@ -144,7 +240,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
 
     // Bind strictly to the physical phone (hardware/OS fingerprint across browsers — NO IP check)
-    const phone = await computePhoneIdentity();
     const storedFp = (data.deviceFingerprint || '').trim();
     const storedDeviceId = (data.deviceId || '').trim();
 
@@ -172,7 +267,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     await updateDoc(ref, updatePayload);
 
-    const localMeta = loadLocalPasskeyMeta();
     let passkeyActive = Boolean(
       options?.verifiedPasskeyCredId ||
         (data.passkeyCredId && localMeta?.codeHash === codeHash && localMeta.credId === data.passkeyCredId)
@@ -237,8 +331,29 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
+  const handleOwnerBiometricLogin = async () => {
+    setError('');
+    setBioLoading(true);
+    try {
+      const res = await loginOwnerWithPasskey();
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      onAuthenticated({ mode: 'owner', label: 'المالك' }, res.token);
+    } catch {
+      setError('تعذّر التحقق ببصمة المدير الآن.');
+    } finally {
+      setBioLoading(false);
+    }
+  };
+
   const handleBiometricLogin = async () => {
     setError('');
+    if (!passkeyMeta && ownerPasskeyRegistered) {
+      await handleOwnerBiometricLogin();
+      return;
+    }
     if (!passkeyMeta) {
       setError('ادخل بالكود أولاً لتفعيل البصمة.');
       return;
@@ -465,6 +580,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     )}
                     <span>{ownerStatus === 'unset' ? 'حفظ والدخول' : 'دخول المالك'}</span>
                   </button>
+                  {ownerPasskeyRegistered && ownerStatus !== 'unset' && (
+                    <button
+                      type="button"
+                      disabled={bioLoading || ownerLoading}
+                      onClick={handleOwnerBiometricLogin}
+                      className="w-full min-h-[44px] rounded-xl border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)] sat-text-primary text-sm font-bold flex items-center justify-center gap-2 hover:brightness-95 transition disabled:opacity-60 cursor-pointer"
+                    >
+                      {bioLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Fingerprint className="w-4 h-4" />}
+                      <span>الدخول ببصمة المدير</span>
+                    </button>
+                  )}
                 </>
               )}
             </form>

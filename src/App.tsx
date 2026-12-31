@@ -544,6 +544,61 @@ export default function App() {
         if (!saved || saved.mode !== 'code' || !saved.codeHash) return;
         setSession((prev) => prev || saved);
 
+        const phone = await computePhoneIdentity();
+        const localMeta = loadLocalPasskeyMeta();
+
+        // Check server-side owner vault first (no Google sync required)
+        const vaultResp = await fetch('/api/codes/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codeHash: saved.codeHash,
+            deviceId: phone.deviceId,
+            deviceFingerprint: phone.deviceFingerprint,
+            deviceLabel: phone.deviceLabel,
+          }),
+        }).catch(() => null);
+
+        if (vaultResp) {
+          const vaultData = (await vaultResp.json().catch(() => ({}))) as {
+            found?: boolean;
+            ok?: boolean;
+            record?: {
+              label?: string;
+              mask?: string;
+              expiresAt?: string | null;
+              durationDays?: number | null;
+              receiverType?: string;
+              deviceLabel?: string;
+              passkeyCredId?: string;
+            };
+          };
+          if (vaultData.found) {
+            if (vaultData.ok && vaultData.record) {
+              const r = vaultData.record;
+              const refreshedSession: AuthSession = {
+                mode: 'code',
+                label: r.label || saved.label || 'مستخدم',
+                codeHash: saved.codeHash,
+                mask: r.mask || saved.mask || '••••',
+                expiresAt: r.expiresAt ?? null,
+                durationDays: typeof r.durationDays === 'number' ? r.durationDays : null,
+                receiverType: r.receiverType || saved.receiverType || 'الكل',
+                deviceLabel: phone.deviceLabel || r.deviceLabel || saved.deviceLabel,
+                passkeyEnabled: Boolean(
+                  r.passkeyCredId &&
+                    localMeta?.codeHash === saved.codeHash &&
+                    localMeta.credId === r.passkeyCredId
+                ),
+              };
+              setSession(refreshedSession);
+              savePersistentSession(refreshedSession);
+            }
+            return;
+          }
+        }
+
+        // Seamless fallback for legacy Firestore-stored codes
         const ref = doc(db, 'accessCodes', saved.codeHash);
         const snap = await getDoc(ref);
         if (!snap.exists()) {
@@ -562,9 +617,7 @@ export default function App() {
           receiverType?: string;
         };
 
-        const phone = await computePhoneIdentity();
         const storedFp = (data.deviceFingerprint || '').trim();
-        const localMeta = loadLocalPasskeyMeta();
         const refreshedSession: AuthSession = {
           mode: 'code',
           label: data.label || saved.label || 'مستخدم',
@@ -782,14 +835,27 @@ export default function App() {
         return;
       }
       const phone = await computePhoneIdentity();
-      await updateDoc(doc(db, 'accessCodes', session.codeHash), {
-        deviceId: phone.deviceId,
-        deviceFingerprint: phone.deviceFingerprint,
-        deviceLabel: phone.deviceLabel,
-        passkeyCredId: res.meta.credId,
-        passkeyLabel: res.meta.label,
-        lastUsedAt: serverTimestamp(),
-      });
+      const vaultResp = await fetch('/api/codes/passkey', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          codeHash: session.codeHash,
+          deviceFingerprint: phone.deviceFingerprint,
+          passkeyCredId: res.meta.credId,
+          passkeyLabel: res.meta.label,
+        }),
+      }).catch(() => null);
+      const vaultData = vaultResp ? ((await vaultResp.json().catch(() => ({}))) as { found?: boolean }) : {};
+      if (!vaultData.found) {
+        await updateDoc(doc(db, 'accessCodes', session.codeHash), {
+          deviceId: phone.deviceId,
+          deviceFingerprint: phone.deviceFingerprint,
+          deviceLabel: phone.deviceLabel,
+          passkeyCredId: res.meta.credId,
+          passkeyLabel: res.meta.label,
+          lastUsedAt: serverTimestamp(),
+        });
+      }
       const nextSession: AuthSession = { ...session, passkeyEnabled: true, deviceLabel: phone.deviceLabel };
       setSession(nextSession);
       savePersistentSession(nextSession);
@@ -1595,6 +1661,19 @@ export default function App() {
             );
           })}
         </nav>
+        <div className="p-2.5 border-t border-[var(--sat-border)] shrink-0">
+          <button
+            type="button"
+            onClick={handleLogout}
+            title="تسجيل الخروج"
+            className={`w-full min-h-[42px] px-3 rounded-xl text-xs font-bold flex items-center gap-2.5 text-red-600 dark:text-red-400 hover:bg-red-500/10 transition cursor-pointer whitespace-nowrap ${
+              sidebarCollapsed ? 'justify-center px-0' : ''
+            }`}
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            {!sidebarCollapsed && <span>تسجيل الخروج</span>}
+          </button>
+        </div>
       </aside>
 
       {/* Main Column */}
@@ -2464,6 +2543,7 @@ export default function App() {
                 setOwnerCookieAuth(true);
               }}
               onSaveConfig={handleSaveConfig}
+              onLogout={handleLogout}
               onToast={showToast}
             />
           )}
@@ -2589,6 +2669,17 @@ export default function App() {
                 );
               })}
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowMoreDrawer(false);
+                handleLogout();
+              }}
+              className="w-full min-h-[46px] rounded-2xl border border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400 text-sm font-extrabold flex items-center justify-center gap-2 hover:brightness-95 transition cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>تسجيل الخروج</span>
+            </button>
           </div>
         </div>
       )}

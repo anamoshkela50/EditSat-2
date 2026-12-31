@@ -25,6 +25,7 @@ import {
   Layout,
   Loader2,
   Lock,
+  LogOut,
   Palette,
   Plus,
   RefreshCw,
@@ -38,8 +39,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { auth, db, handleFirestoreError, isOwnerEmail, OperationType } from '../lib/firebase';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { auth, db, isOwnerEmail } from '../lib/firebase';
 import {
   generateRandomAccessCode,
   makeId,
@@ -51,7 +52,7 @@ import {
   triggerDownload,
 } from '../lib/utils';
 import { computeCountdown } from '../lib/channelOps';
-import { matchesCodeSearch, normalizeSearchDigits } from '../lib/deviceAuth';
+import { matchesCodeSearch, normalizeSearchDigits, registerOwnerPasskey } from '../lib/deviceAuth';
 import {
   DEFAULT_APP_CONFIG,
   RECEIVER_CODE_GROUPS,
@@ -70,6 +71,7 @@ interface OwnerPanelProps {
   onConnectOwnerGoogle?: () => Promise<void>;
   onOwnerTokenIssued?: (token: string) => void;
   onSaveConfig: (next: AppConfig) => Promise<void>;
+  onLogout?: () => void;
   onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -131,6 +133,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   onConnectOwnerGoogle,
   onOwnerTokenIssued,
   onSaveConfig,
+  onLogout,
   onToast,
 }) => {
   const [subTab, setSubTab] = useState<OwnerSubTab>(() => {
@@ -168,6 +171,27 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const [unlinkingAll, setUnlinkingAll] = useState(false);
   const canEditPassword = Boolean(ownerToken || ownerSessionReady);
 
+  // Owner biometric passkey state
+  const [ownerPasskeyRegistered, setOwnerPasskeyRegistered] = useState(false);
+  const [ownerPasskeyLoading, setOwnerPasskeyLoading] = useState(false);
+  const [ownerPasskeyMsg, setOwnerPasskeyMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+
+  // Track which code hashes live in the server vault vs legacy Firestore
+  const vaultHashesRef = useRef<Set<string>>(new Set());
+  const firestoreHashesRef = useRef<Set<string>>(new Set());
+
+  const ownerApiFetch = useCallback(
+    (url: string, init?: RequestInit) => {
+      const headers: Record<string, string> = {};
+      if (init?.headers) {
+        Object.assign(headers, init.headers as Record<string, string>);
+      }
+      if (ownerToken) headers.Authorization = `Bearer ${ownerToken}`;
+      return fetch(url, { ...init, credentials: 'include', headers });
+    },
+    [ownerToken]
+  );
+
   // Access codes state
   const [codes, setCodes] = useState<AccessCodeRecord[]>([]);
   const [loadingCodes, setLoadingCodes] = useState(false);
@@ -198,83 +222,146 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   }, [config]);
 
   const loadCodes = useCallback(async () => {
-    const currentUser = auth.currentUser;
-    if (!currentUser || !currentUser.emailVerified || !isOwnerEmail(currentUser.email)) {
-      setCodes([]);
-      setLoadingCodes(false);
-      return;
-    }
     setLoadingCodes(true);
     try {
-      const q = query(collection(db, 'accessCodes'), limit(500));
-      const snap = await getDocs(q);
-      const list: AccessCodeRecord[] = [];
-      snap.forEach((d) => {
-        const data = d.data() as {
-          codeHash: string;
-          plainCode?: string;
-          mask: string;
-          label?: string;
-          active: boolean;
-          expiresAt?: Timestamp | null;
-          deviceId: string;
-          deviceFingerprint?: string;
-          deviceLabel?: string;
-          passkeyCredId?: string;
-          passkeyLabel?: string;
-          boundIp?: string;
-          lastIp?: string;
-          receiverType?: string;
-          durationDays?: number | null;
-          renewCount?: number;
-          lastRenewedAt?: Timestamp | null;
-          lastUsedAt?: Timestamp | null;
-          createdAt?: Timestamp | null;
-          updatedAt?: Timestamp | null;
-          createdBy: string;
-        };
-        list.push({
-          codeHash: data.codeHash,
-          plainCode: data.plainCode || '',
-          mask: data.mask,
-          label: data.label || '',
-          active: data.active,
-          expiresAt: data.expiresAt ? data.expiresAt.toDate().toISOString() : null,
-          deviceId: data.deviceId || '',
-          deviceFingerprint: data.deviceFingerprint || '',
-          deviceLabel: data.deviceLabel || '',
-          passkeyCredId: data.passkeyCredId || '',
-          passkeyLabel: data.passkeyLabel || '',
-          boundIp: data.boundIp || '',
-          lastIp: data.lastIp || '',
-          receiverType: data.receiverType || 'الكل',
-          durationDays: typeof data.durationDays === 'number' ? data.durationDays : null,
-          renewCount: typeof data.renewCount === 'number' ? data.renewCount : 0,
-          lastRenewedAt: data.lastRenewedAt ? data.lastRenewedAt.toDate().toISOString() : null,
-          lastUsedAt: data.lastUsedAt ? data.lastUsedAt.toDate().toISOString() : null,
-          createdAt: data.createdAt ? data.createdAt.toDate().toISOString() : '',
-          updatedAt: data.updatedAt ? data.updatedAt.toDate().toISOString() : null,
-          createdBy: data.createdBy,
-        });
-      });
-      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      const byHash = new Map<string, AccessCodeRecord>();
+      const nextVaultSet = new Set<string>();
+      const nextFsSet = new Set<string>();
+
+      // 1) Always load from server-side Owner Vault (NO Google sync needed!)
+      if (canEditPassword) {
+        try {
+          const resp = await ownerApiFetch('/api/owner/codes');
+          if (resp.ok) {
+            const data = (await resp.json().catch(() => ({}))) as { codes?: AccessCodeRecord[] };
+            if (Array.isArray(data.codes)) {
+              for (const c of data.codes) {
+                nextVaultSet.add(c.codeHash);
+                byHash.set(c.codeHash, c);
+              }
+            }
+          } else {
+            const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+            onToast(errData.error || 'تعذّر قراءة الأكواد المحفوظة. أعد تسجيل دخول المالك.', 'error');
+          }
+        } catch {
+          onToast('تعذّر الاتصال بالخادم لقراءة الأكواد.', 'error');
+        }
+      }
+
+      // 2) Also merge any legacy Firestore codes when Google owner auth is connected,
+      //    and automatically persist missing ones into the Owner Vault so Google is never needed again!
+      const missingInVault: AccessCodeRecord[] = [];
+      const currentUser = auth.currentUser;
+      if (hasFirebaseOwnerAuth && currentUser && currentUser.emailVerified && isOwnerEmail(currentUser.email)) {
+        try {
+          const q = query(collection(db, 'accessCodes'), limit(500));
+          const snap = await getDocs(q);
+          snap.forEach((d) => {
+            const data = d.data() as {
+              codeHash: string;
+              plainCode?: string;
+              mask: string;
+              label?: string;
+              active: boolean;
+              expiresAt?: Timestamp | null;
+              deviceId: string;
+              deviceFingerprint?: string;
+              deviceLabel?: string;
+              passkeyCredId?: string;
+              passkeyLabel?: string;
+              boundIp?: string;
+              lastIp?: string;
+              receiverType?: string;
+              durationDays?: number | null;
+              renewCount?: number;
+              lastRenewedAt?: Timestamp | null;
+              lastUsedAt?: Timestamp | null;
+              createdAt?: Timestamp | null;
+              updatedAt?: Timestamp | null;
+              createdBy: string;
+            };
+            const rec: AccessCodeRecord = {
+              codeHash: data.codeHash,
+              plainCode: data.plainCode || '',
+              mask: data.mask,
+              label: data.label || '',
+              active: data.active,
+              expiresAt: data.expiresAt ? data.expiresAt.toDate().toISOString() : null,
+              deviceId: data.deviceId || '',
+              deviceFingerprint: data.deviceFingerprint || '',
+              deviceLabel: data.deviceLabel || '',
+              passkeyCredId: data.passkeyCredId || '',
+              passkeyLabel: data.passkeyLabel || '',
+              boundIp: data.boundIp || '',
+              lastIp: data.lastIp || '',
+              receiverType: data.receiverType || 'الكل',
+              durationDays: typeof data.durationDays === 'number' ? data.durationDays : null,
+              renewCount: typeof data.renewCount === 'number' ? data.renewCount : 0,
+              lastRenewedAt: data.lastRenewedAt ? data.lastRenewedAt.toDate().toISOString() : null,
+              lastUsedAt: data.lastUsedAt ? data.lastUsedAt.toDate().toISOString() : null,
+              createdAt: data.createdAt ? data.createdAt.toDate().toISOString() : '',
+              updatedAt: data.updatedAt ? data.updatedAt.toDate().toISOString() : null,
+              createdBy: data.createdBy,
+            };
+            nextFsSet.add(data.codeHash);
+            if (!nextVaultSet.has(data.codeHash)) {
+              missingInVault.push(rec);
+            }
+            if (!byHash.has(data.codeHash)) {
+              byHash.set(data.codeHash, rec);
+            }
+          });
+        } catch {
+          // ignore legacy Firestore read error when vault already loaded
+        }
+      }
+
+      if (canEditPassword && missingInVault.length > 0) {
+        try {
+          const impResp = await ownerApiFetch('/api/owner/codes/import', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ codes: missingInVault }),
+          });
+          if (impResp.ok) {
+            const impData = (await impResp.json().catch(() => ({}))) as {
+              importedCount?: number;
+              codes?: AccessCodeRecord[];
+            };
+            if (Array.isArray(impData.codes)) {
+              byHash.clear();
+              nextVaultSet.clear();
+              for (const c of impData.codes) {
+                nextVaultSet.add(c.codeHash);
+                byHash.set(c.codeHash, c);
+              }
+            }
+            if (impData.importedCount && impData.importedCount > 0) {
+              onToast(`تم استيراد ${impData.importedCount} كود سابق وحفظها في صفحة المدير.`, 'success');
+            }
+          }
+        } catch {
+          // keep merged in-memory display even if import fails transiently
+        }
+      }
+
+      vaultHashesRef.current = nextVaultSet;
+      firestoreHashesRef.current = nextFsSet;
+      const list = Array.from(byHash.values()).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       setCodes(list);
     } catch {
-      onToast('تعذّر تحميل قائمة الأكواد. تأكد من ربط حساب Google.', 'error');
+      onToast('تعذّر تحميل قائمة الأكواد.', 'error');
     } finally {
       setLoadingCodes(false);
     }
-  }, [onToast]);
+  }, [canEditPassword, hasFirebaseOwnerAuth, ownerApiFetch, onToast]);
 
   useEffect(() => {
-    if (!hasFirebaseOwnerAuth) {
-      setCodes([]);
-      return;
-    }
     loadCodes().catch(() => {
       onToast('تعذّر تحميل قائمة الأكواد.', 'error');
     });
-  }, [hasFirebaseOwnerAuth, loadCodes, onToast]);
+  }, [loadCodes, onToast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -286,6 +373,12 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       .catch(() => {
         if (!cancelled) setPwSource('store');
       });
+    fetch('/api/owner/passkey-status', { credentials: 'include' })
+      .then((r) => r.json())
+      .then((data: { registered?: boolean }) => {
+        if (!cancelled) setOwnerPasskeyRegistered(Boolean(data?.registered));
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -401,82 +494,156 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     }
   };
 
-  const ensureOwnerFirestoreAuth = (): string | null => {
+  const hasOwnerFsAuth = () => {
     const currentUser = auth.currentUser;
-    if (!hasFirebaseOwnerAuth || !currentUser || !currentUser.emailVerified || !isOwnerEmail(currentUser.email)) {
-      onToast('اربط حساب Google أولاً لإدارة الأكواد.', 'error');
-      return null;
+    return Boolean(hasFirebaseOwnerAuth && currentUser && currentUser.emailVerified && isOwnerEmail(currentUser.email));
+  };
+
+  const handleRegisterOwnerPasskey = async () => {
+    setOwnerPasskeyMsg(null);
+    if (!canEditPassword) {
+      setOwnerPasskeyMsg({ type: 'error', text: 'أدخل باسورد المالك أولاً لتفعيل البصمة.' });
+      return;
     }
-    return ownerUid || currentUser.uid;
+    setOwnerPasskeyLoading(true);
+    try {
+      const res = await registerOwnerPasskey(config.appName || 'EditSat', ownerToken);
+      if (!res.ok) {
+        setOwnerPasskeyMsg({ type: 'error', text: res.error });
+        return;
+      }
+      setOwnerPasskeyRegistered(true);
+      setOwnerPasskeyMsg({ type: 'success', text: 'تم تفعيل بصمة المدير بنجاح.' });
+      onToast('تم تفعيل بصمة المدير.', 'success');
+    } finally {
+      setOwnerPasskeyLoading(false);
+    }
+  };
+
+  const handleDeleteOwnerPasskey = async () => {
+    setOwnerPasskeyMsg(null);
+    setOwnerPasskeyLoading(true);
+    try {
+      const resp = await ownerApiFetch('/api/owner/passkey', { method: 'DELETE' });
+      if (!resp.ok) {
+        const d = (await resp.json().catch(() => ({}))) as { error?: string };
+        setOwnerPasskeyMsg({ type: 'error', text: d.error || 'تعذّر حذف بصمة المدير.' });
+        return;
+      }
+      setOwnerPasskeyRegistered(false);
+      setOwnerPasskeyMsg({ type: 'success', text: 'تم حذف بصمة المدير.' });
+      onToast('تم حذف بصمة المدير.', 'success');
+    } catch {
+      setOwnerPasskeyMsg({ type: 'error', text: 'تعذّر الاتصال بالخادم.' });
+    } finally {
+      setOwnerPasskeyLoading(false);
+    }
   };
 
   const handleGenerateCodes = async () => {
-    const verifiedUid = ensureOwnerFirestoreAuth();
-    if (!verifiedUid) return;
     const count = Math.max(1, Math.min(50, Math.floor(genCount) || 1));
     setGenerating(true);
     const createdPlain: string[] = [];
     try {
-      const expiresAt =
-        genDays > 0
-          ? Timestamp.fromDate(new Date(Date.now() + genDays * 24 * 60 * 60 * 1000))
-          : null;
+      const expiresAtIso =
+        genDays > 0 ? new Date(Date.now() + genDays * 24 * 60 * 60 * 1000).toISOString() : null;
+      const nowIso = new Date().toISOString();
+      const payloadCodes: Array<Record<string, unknown>> = [];
 
       for (let i = 0; i < count; i++) {
         const plain = generateRandomAccessCode();
         const codeHash = await sha256Hex(plain);
         const mask = maskAccessCode(plain);
-        const ref = doc(db, 'accessCodes', codeHash);
-        await setDoc(ref, {
+        payloadCodes.push({
           codeHash,
           plainCode: plain,
           mask,
           label: (genLabel.trim() || (count > 1 ? `دفعة ${i + 1}` : 'مستخدم')).slice(0, 80),
           active: true,
-          expiresAt,
-          deviceId: '',
-          deviceFingerprint: '',
-          deviceLabel: '',
-          passkeyCredId: '',
-          passkeyLabel: '',
-          boundIp: '',
-          lastIp: '',
+          expiresAt: expiresAtIso,
           receiverType: genReceiverType,
           durationDays: genDays > 0 ? genDays : null,
-          renewCount: 0,
-          lastRenewedAt: null,
-          lastUsedAt: null,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          createdBy: verifiedUid,
+          createdAt: nowIso,
         });
         createdPlain.push(plain);
       }
-      setGeneratedBatch(createdPlain);
-      onToast(`تم إنشاء ${createdPlain.length} كود دخول بنجاح.`, 'success');
-      await loadCodes();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (/permission|insufficient/i.test(msg)) {
-        onToast('اربط حساب Google المصرح له أولاً لإنشاء الأكواد.', 'error');
-      } else {
-        onToast('تعذّر إنشاء الأكواد. حاول مرة أخرى.', 'error');
-        handleFirestoreError(err, OperationType.CREATE, 'accessCodes');
+
+      if (canEditPassword) {
+        const resp = await ownerApiFetch('/api/owner/codes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ codes: payloadCodes }),
+        });
+        if (!resp.ok) {
+          const d = (await resp.json().catch(() => ({}))) as { error?: string };
+          onToast(d.error || 'تعذّر إنشاء الأكواد.', 'error');
+          return;
+        }
+        setGeneratedBatch(createdPlain);
+        onToast(`تم إنشاء ${createdPlain.length} كود دخول وحفظها في صفحة المدير.`, 'success');
+        await loadCodes();
+        return;
       }
+
+      // Fallback only if password session somehow missing and Google owner auth is active
+      if (hasOwnerFsAuth()) {
+        const verifiedUid = ownerUid || auth.currentUser?.uid || '';
+        const expiresTs = expiresAtIso ? Timestamp.fromDate(new Date(expiresAtIso)) : null;
+        for (const item of payloadCodes) {
+          const codeHash = String(item.codeHash);
+          await setDoc(doc(db, 'accessCodes', codeHash), {
+            ...item,
+            expiresAt: expiresTs,
+            deviceId: '',
+            deviceFingerprint: '',
+            deviceLabel: '',
+            passkeyCredId: '',
+            passkeyLabel: '',
+            boundIp: '',
+            lastIp: '',
+            renewCount: 0,
+            lastRenewedAt: null,
+            lastUsedAt: null,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            createdBy: verifiedUid,
+          });
+        }
+        setGeneratedBatch(createdPlain);
+        onToast(`تم إنشاء ${createdPlain.length} كود دخول بنجاح.`, 'success');
+        await loadCodes();
+        return;
+      }
+
+      onToast('أدخل باسورد المالك أولاً لإنشاء الأكواد.', 'error');
+    } catch {
+      onToast('تعذّر إنشاء الأكواد. حاول مرة أخرى.', 'error');
     } finally {
       setGenerating(false);
     }
   };
 
   const handleToggleActive = async (rec: AccessCodeRecord) => {
-    if (!ensureOwnerFirestoreAuth()) return;
+    const nextActive = !rec.active;
     try {
-      await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
-        active: !rec.active,
-        updatedAt: serverTimestamp(),
-      });
+      if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
+        const resp = await ownerApiFetch(`/api/owner/codes/${rec.codeHash}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ active: nextActive }),
+        });
+        if (!resp.ok) throw new Error('vault');
+      } else if (firestoreHashesRef.current.has(rec.codeHash) && hasOwnerFsAuth()) {
+        await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
+          active: nextActive,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        onToast('سجّل دخول المالك لتعديل هذا الكود.', 'error');
+        return;
+      }
       setCodes((prev) =>
-        prev.map((c) => (c.codeHash === rec.codeHash ? { ...c, active: !c.active } : c))
+        prev.map((c) => (c.codeHash === rec.codeHash ? { ...c, active: nextActive } : c))
       );
       onToast(rec.active ? 'تم إيقاف الكود.' : 'تم تفعيل الكود.', 'success');
     } catch {
@@ -485,17 +652,35 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleResetDevice = async (rec: AccessCodeRecord) => {
-    if (!ensureOwnerFirestoreAuth()) return;
     try {
-      await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
-        deviceId: '',
-        deviceFingerprint: '',
-        deviceLabel: '',
-        passkeyCredId: '',
-        passkeyLabel: '',
-        boundIp: '',
-        updatedAt: serverTimestamp(),
-      });
+      if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
+        const resp = await ownerApiFetch(`/api/owner/codes/${rec.codeHash}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            deviceId: '',
+            deviceFingerprint: '',
+            deviceLabel: '',
+            passkeyCredId: '',
+            passkeyLabel: '',
+            boundIp: '',
+          }),
+        });
+        if (!resp.ok) throw new Error('vault');
+      } else if (firestoreHashesRef.current.has(rec.codeHash) && hasOwnerFsAuth()) {
+        await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
+          deviceId: '',
+          deviceFingerprint: '',
+          deviceLabel: '',
+          passkeyCredId: '',
+          passkeyLabel: '',
+          boundIp: '',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        onToast('سجّل دخول المالك لفك ارتباط هذا الكود.', 'error');
+        return;
+      }
       setCodes((prev) =>
         prev.map((c) =>
           c.codeHash === rec.codeHash
@@ -518,24 +703,42 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleExtendCode = async (rec: AccessCodeRecord, daysToAdd: number | null) => {
-    if (!ensureOwnerFirestoreAuth()) return;
     try {
-      let nextExpiry: Timestamp | null = null;
+      let nextIso: string | null = null;
       if (daysToAdd !== null) {
         const baseMs =
           rec.expiresAt && new Date(rec.expiresAt).getTime() > Date.now()
             ? new Date(rec.expiresAt).getTime()
             : Date.now();
-        nextExpiry = Timestamp.fromDate(new Date(baseMs + daysToAdd * 86400_000));
+        nextIso = new Date(baseMs + daysToAdd * 86400_000).toISOString();
       }
-      await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
-        expiresAt: nextExpiry,
-        active: true,
-        durationDays: daysToAdd,
-        renewCount: (rec.renewCount || 0) + 1,
-        lastRenewedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      const nextRenewCount = (rec.renewCount || 0) + 1;
+      if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
+        const resp = await ownerApiFetch(`/api/owner/codes/${rec.codeHash}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            expiresAt: nextIso,
+            active: true,
+            durationDays: daysToAdd,
+            renewCount: nextRenewCount,
+            lastRenewedAt: new Date().toISOString(),
+          }),
+        });
+        if (!resp.ok) throw new Error('vault');
+      } else if (firestoreHashesRef.current.has(rec.codeHash) && hasOwnerFsAuth()) {
+        await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
+          expiresAt: nextIso ? Timestamp.fromDate(new Date(nextIso)) : null,
+          active: true,
+          durationDays: daysToAdd,
+          renewCount: nextRenewCount,
+          lastRenewedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        onToast('سجّل دخول المالك لتمديد هذا الكود.', 'error');
+        return;
+      }
       await loadCodes();
       onToast(
         daysToAdd === null ? 'تم تحويل الكود إلى دائم وتفعيله.' : `تم زيادة مدة الكود +${daysToAdd} يوم.`,
@@ -547,7 +750,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleBulkExtendCodes = async (daysToAdd: number, labelText?: string) => {
-    if (!ensureOwnerFirestoreAuth()) return;
     const targets = codes.filter((c) => (bulkScope === 'active' ? c.active : true));
     if (targets.length === 0) {
       onToast('لا توجد أكواد مطابقة للتجديد.', 'info');
@@ -559,32 +761,44 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     }
     setBulkUpdating(true);
     try {
-      const nowMs = Date.now();
-      const addedMs = Math.floor(daysToAdd) * 86400_000;
-      const chunkSize = 400;
-      for (let i = 0; i < targets.length; i += chunkSize) {
-        const chunk = targets.slice(i, i + chunkSize);
-        const batch = writeBatch(db);
-        for (const rec of chunk) {
-          const baseMs =
-            rec.expiresAt && new Date(rec.expiresAt).getTime() > nowMs
-              ? new Date(rec.expiresAt).getTime()
-              : nowMs;
-          const nextExpiry = Timestamp.fromDate(new Date(baseMs + addedMs));
-          batch.update(doc(db, 'accessCodes', rec.codeHash), {
-            expiresAt: nextExpiry,
-            active: true,
-            durationDays: Math.floor(daysToAdd),
-            renewCount: (rec.renewCount || 0) + 1,
-            lastRenewedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+      const cleanDays = Math.floor(daysToAdd);
+      if (canEditPassword && vaultHashesRef.current.size > 0) {
+        const resp = await ownerApiFetch('/api/owner/codes/bulk-extend', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ daysToAdd: cleanDays, scope: bulkScope }),
+        });
+        if (!resp.ok) throw new Error('vault');
+      }
+      const fsTargets = targets.filter(
+        (c) => !vaultHashesRef.current.has(c.codeHash) && firestoreHashesRef.current.has(c.codeHash)
+      );
+      if (fsTargets.length > 0 && hasOwnerFsAuth()) {
+        const nowMs = Date.now();
+        const addedMs = cleanDays * 86400_000;
+        for (let i = 0; i < fsTargets.length; i += 400) {
+          const chunk = fsTargets.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const rec of chunk) {
+            const baseMs =
+              rec.expiresAt && new Date(rec.expiresAt).getTime() > nowMs
+                ? new Date(rec.expiresAt).getTime()
+                : nowMs;
+            batch.update(doc(db, 'accessCodes', rec.codeHash), {
+              expiresAt: Timestamp.fromDate(new Date(baseMs + addedMs)),
+              active: true,
+              durationDays: cleanDays,
+              renewCount: (rec.renewCount || 0) + 1,
+              lastRenewedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
         }
-        await batch.commit();
       }
       await loadCodes();
       onToast(
-        `تم تجديد ${targets.length} كود (${labelText || `+${Math.floor(daysToAdd)} يوم`}) بنجاح.`,
+        `تم تجديد ${targets.length} كود (${labelText || `+${cleanDays} يوم`}) بنجاح.`,
         'success'
       );
     } catch {
@@ -615,9 +829,18 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleDeleteCode = async (rec: AccessCodeRecord) => {
-    if (!ensureOwnerFirestoreAuth()) return;
     try {
-      await deleteDoc(doc(db, 'accessCodes', rec.codeHash));
+      if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
+        const resp = await ownerApiFetch(`/api/owner/codes/${rec.codeHash}`, { method: 'DELETE' });
+        if (!resp.ok) throw new Error('vault');
+        vaultHashesRef.current.delete(rec.codeHash);
+      } else if (firestoreHashesRef.current.has(rec.codeHash) && hasOwnerFsAuth()) {
+        await deleteDoc(doc(db, 'accessCodes', rec.codeHash));
+        firestoreHashesRef.current.delete(rec.codeHash);
+      } else {
+        onToast('سجّل دخول المالك لحذف هذا الكود.', 'error');
+        return;
+      }
       setCodes((prev) => prev.filter((c) => c.codeHash !== rec.codeHash));
       onToast('تم حذف الكود نهائياً.', 'success');
     } catch {
@@ -734,21 +957,32 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleBulkDeleteSelected = async () => {
-    if (!ensureOwnerFirestoreAuth()) {
-      setConfirmBulkDelete(false);
-      return;
-    }
     const targets = Array.from(selectedCodeHashes);
     if (targets.length === 0) return;
     setBulkDeleting(true);
     try {
-      for (let i = 0; i < targets.length; i += 400) {
-        const chunk = targets.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const hash of chunk) {
-          batch.delete(doc(db, 'accessCodes', hash));
+      const vaultTargets = targets.filter((h) => vaultHashesRef.current.has(h));
+      const fsTargets = targets.filter((h) => !vaultHashesRef.current.has(h) && firestoreHashesRef.current.has(h));
+
+      if (vaultTargets.length > 0 && canEditPassword) {
+        const resp = await ownerApiFetch('/api/owner/codes/bulk-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ codeHashes: vaultTargets }),
+        });
+        if (!resp.ok) throw new Error('vault');
+        vaultTargets.forEach((h) => vaultHashesRef.current.delete(h));
+      }
+      if (fsTargets.length > 0 && hasOwnerFsAuth()) {
+        for (let i = 0; i < fsTargets.length; i += 400) {
+          const chunk = fsTargets.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const hash of chunk) {
+            batch.delete(doc(db, 'accessCodes', hash));
+          }
+          await batch.commit();
         }
-        await batch.commit();
+        fsTargets.forEach((h) => firestoreHashesRef.current.delete(h));
       }
       const removedSet = new Set(targets);
       setCodes((prev) => prev.filter((c) => !removedSet.has(c.codeHash)));
@@ -769,10 +1003,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   );
 
   const handleUnlinkAllDevices = async () => {
-    if (!ensureOwnerFirestoreAuth()) {
-      setConfirmUnlinkAll(false);
-      return;
-    }
     const targets = codes.filter((c) =>
       Boolean(c.deviceId || c.deviceFingerprint || c.boundIp || c.passkeyCredId)
     );
@@ -783,21 +1013,30 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     }
     setUnlinkingAll(true);
     try {
-      for (let i = 0; i < targets.length; i += 400) {
-        const chunk = targets.slice(i, i + 400);
-        const batch = writeBatch(db);
-        for (const rec of chunk) {
-          batch.update(doc(db, 'accessCodes', rec.codeHash), {
-            deviceId: '',
-            deviceFingerprint: '',
-            deviceLabel: '',
-            boundIp: '',
-            passkeyCredId: '',
-            passkeyLabel: '',
-            updatedAt: serverTimestamp(),
-          });
+      if (canEditPassword && vaultHashesRef.current.size > 0) {
+        const resp = await ownerApiFetch('/api/owner/codes/unlink-all', { method: 'POST' });
+        if (!resp.ok) throw new Error('vault');
+      }
+      const fsTargets = targets.filter(
+        (c) => !vaultHashesRef.current.has(c.codeHash) && firestoreHashesRef.current.has(c.codeHash)
+      );
+      if (fsTargets.length > 0 && hasOwnerFsAuth()) {
+        for (let i = 0; i < fsTargets.length; i += 400) {
+          const chunk = fsTargets.slice(i, i + 400);
+          const batch = writeBatch(db);
+          for (const rec of chunk) {
+            batch.update(doc(db, 'accessCodes', rec.codeHash), {
+              deviceId: '',
+              deviceFingerprint: '',
+              deviceLabel: '',
+              boundIp: '',
+              passkeyCredId: '',
+              passkeyLabel: '',
+              updatedAt: serverTimestamp(),
+            });
+          }
+          await batch.commit();
         }
-        await batch.commit();
       }
       const cleared = new Set(targets.map((t) => t.codeHash));
       setCodes((prev) =>
@@ -857,20 +1096,30 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
             type="button"
             onClick={handleSaveAll}
             disabled={saving}
-            className="min-h-[40px] px-4 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
+            className="min-h-[40px] px-4 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
             <span>حفظ ونشر الإعدادات</span>
           </button>
+          {onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="min-h-[40px] px-3.5 rounded-xl border border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-400 text-xs font-extrabold inline-flex items-center gap-1.5 hover:brightness-95 transition cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>تسجيل الخروج</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Optional compact Google sync action when unlocked by password only */}
-      {!hasFirebaseOwnerAuth && onConnectOwnerGoogle && (
+      {/* Optional compact Google sync action ONLY for publishing global app config */}
+      {!hasFirebaseOwnerAuth && onConnectOwnerGoogle && subTab !== 'codes' && (
         <div className="sat-card rounded-2xl p-3.5 border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
             <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>لإدارة الأكواد وحفظ الإعدادات:</span>
+            <span>لنشر إعدادات المظهر والأقسام للجميع:</span>
           </div>
           <button
             type="button"
@@ -886,7 +1135,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
             className="min-h-[38px] px-4 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
           >
             {connectingGoogle ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-            <span>ربط حساب Google للمزامنة</span>
+            <span>ربط Google للنشر</span>
           </button>
         </div>
       )}
@@ -1027,14 +1276,34 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
               <h3 className="text-base font-bold">
                 الأكواد المسجلة ({codeSearch.trim() || codeStatusFilter !== 'all' ? `${filteredCodes.length} من ${codes.length}` : codes.length})
               </h3>
-              <button
-                type="button"
-                onClick={loadCodes}
-                className="min-h-[38px] px-3 rounded-xl border border-[var(--sat-border)] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[var(--sat-surface-muted)] cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingCodes ? 'animate-spin' : ''}`} />
-                <span>تحديث</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {!hasFirebaseOwnerAuth && onConnectOwnerGoogle && codes.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={connectingGoogle}
+                    onClick={async () => {
+                      setConnectingGoogle(true);
+                      try {
+                        await onConnectOwnerGoogle();
+                      } finally {
+                        setConnectingGoogle(false);
+                      }
+                    }}
+                    className="min-h-[38px] px-3 rounded-xl border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)] sat-text-primary text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                  >
+                    {connectingGoogle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                    <span>استيراد الأكواد السابقة</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={loadCodes}
+                  className="min-h-[38px] px-3 rounded-xl border border-[var(--sat-border)] text-xs font-bold inline-flex items-center gap-1.5 hover:bg-[var(--sat-surface-muted)] cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingCodes ? 'animate-spin' : ''}`} />
+                  <span>تحديث</span>
+                </button>
+              </div>
             </div>
 
             {codes.length > 0 && (
@@ -1248,34 +1517,34 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
               </div>
             )}
 
-            {!hasFirebaseOwnerAuth ? (
-              <div className="py-8 text-center space-y-3">
-                <button
-                  type="button"
-                  disabled={connectingGoogle}
-                  onClick={async () => {
-                    if (!onConnectOwnerGoogle) return;
-                    setConnectingGoogle(true);
-                    try {
-                      await onConnectOwnerGoogle();
-                    } finally {
-                      setConnectingGoogle(false);
-                    }
-                  }}
-                  className="min-h-[44px] px-5 rounded-xl sat-btn-primary text-xs font-extrabold inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer"
-                >
-                  {connectingGoogle ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                  <span>ربط حساب Google لعرض الأكواد</span>
-                </button>
-              </div>
-            ) : loadingCodes ? (
+            {loadingCodes ? (
               <div className="py-8 flex justify-center">
                 <Loader2 className="w-6 h-6 animate-spin sat-text-primary" />
               </div>
             ) : codes.length === 0 ? (
-              <p className="text-sm text-[var(--sat-text-muted)] py-6 text-center">
-                لا توجد أكواد بعد.
-              </p>
+              <div className="py-6 text-center space-y-3">
+                <p className="text-sm text-[var(--sat-text-muted)]">
+                  لا توجد أكواد محفوظة في صفحة المدير بعد.
+                </p>
+                {!hasFirebaseOwnerAuth && onConnectOwnerGoogle && (
+                  <button
+                    type="button"
+                    disabled={connectingGoogle}
+                    onClick={async () => {
+                      setConnectingGoogle(true);
+                      try {
+                        await onConnectOwnerGoogle();
+                      } finally {
+                        setConnectingGoogle(false);
+                      }
+                    }}
+                    className="min-h-[42px] px-5 rounded-xl sat-btn-primary text-xs font-extrabold inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+                  >
+                    {connectingGoogle ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                    <span>استيراد الأكواد السابقة مرة واحدة</span>
+                  </button>
+                )}
+              </div>
             ) : filteredCodes.length === 0 ? (
               <div className="py-6 text-center space-y-2">
                 <p className="text-sm font-semibold text-[var(--sat-text-muted)]">
@@ -1560,6 +1829,51 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
             )}
           </form>
 
+          {/* Owner Biometric Passkey Card */}
+          <div className="sat-card rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[var(--sat-primary-soft)] sat-text-primary flex items-center justify-center shrink-0">
+                <Fingerprint className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold">بصمة المدير</h3>
+                <p className="text-xs text-[var(--sat-text-muted)]">
+                  {ownerPasskeyMsg ? (
+                    <span className={ownerPasskeyMsg.type === 'error' ? 'sat-text-danger font-bold' : 'text-emerald-600 dark:text-emerald-400 font-bold'}>
+                      {ownerPasskeyMsg.text}
+                    </span>
+                  ) : ownerPasskeyRegistered ? (
+                    'مفعّلة'
+                  ) : (
+                    'غير مفعّلة'
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={ownerPasskeyLoading || !canEditPassword}
+                onClick={handleRegisterOwnerPasskey}
+                className="min-h-[40px] px-4 rounded-xl sat-btn-primary text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {ownerPasskeyLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Fingerprint className="w-4 h-4" />}
+                <span>{ownerPasskeyRegistered ? 'تحديث البصمة' : 'تفعيل بصمة المدير'}</span>
+              </button>
+              {ownerPasskeyRegistered && (
+                <button
+                  type="button"
+                  disabled={ownerPasskeyLoading || !canEditPassword}
+                  onClick={handleDeleteOwnerPasskey}
+                  className="min-h-[40px] px-3.5 rounded-xl border border-red-500/35 bg-red-500/10 text-red-600 dark:text-red-400 text-xs font-extrabold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>حذف البصمة</span>
+                </button>
+              )}
+            </div>
+          </div>
+
           {/* Unlink All Devices Card in Options */}
           <div className="sat-card rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -1569,13 +1883,13 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
               <div>
                 <h3 className="text-sm font-extrabold">الأجهزة المرتبطة بالأكواد</h3>
                 <p className="text-xs text-[var(--sat-text-muted)] tabular-nums">
-                  {hasFirebaseOwnerAuth ? `${boundCodesCount} كود مرتبط بجهاز حالياً` : 'اربط حساب Google لإدارة الأجهزة'}
+                  {`${boundCodesCount} كود مرتبط بجهاز حالياً`}
                 </p>
               </div>
             </div>
             <button
               type="button"
-              disabled={unlinkingAll || !hasFirebaseOwnerAuth || boundCodesCount === 0}
+              disabled={unlinkingAll || boundCodesCount === 0}
               onClick={() => setConfirmUnlinkAll(true)}
               className="min-h-[42px] px-4 rounded-xl border border-amber-500/45 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 hover:brightness-95 transition disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
