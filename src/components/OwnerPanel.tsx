@@ -136,6 +136,9 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const [bulkUnit, setBulkUnit] = useState<'days' | 'months'>('days');
   const [bulkScope, setBulkScope] = useState<'all' | 'active'>('all');
   const [bulkUpdating, setBulkUpdating] = useState(false);
+  const [selectedCodeHashes, setSelectedCodeHashes] = useState<Set<string>>(() => new Set());
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [codeSearch, setCodeSearch] = useState('');
   const [codeStatusFilter, setCodeStatusFilter] = useState<'all' | 'active' | 'unused' | 'bound' | 'expired' | 'disabled'>('all');
 
@@ -473,6 +476,49 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     });
   }, [codes, codeSearch, codeStatusFilter]);
 
+  const toggleSelectCode = (hash: string) => {
+    setSelectedCodeHashes((prev) => {
+      const next = new Set(prev);
+      if (next.has(hash)) next.delete(hash);
+      else next.add(hash);
+      return next;
+    });
+  };
+
+  const selectCodesByPredicate = (predicate: (rec: AccessCodeRecord) => boolean, label: string) => {
+    const matched = codes.filter(predicate).map((r) => r.codeHash);
+    setSelectedCodeHashes(new Set(matched));
+    onToast(
+      matched.length > 0 ? `تم تحديد ${matched.length} كود (${label}).` : `لا توجد أكواد مطابقة (${label}).`,
+      matched.length > 0 ? 'info' : 'info'
+    );
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    const targets = Array.from(selectedCodeHashes);
+    if (targets.length === 0) return;
+    setBulkDeleting(true);
+    try {
+      for (let i = 0; i < targets.length; i += 400) {
+        const chunk = targets.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const hash of chunk) {
+          batch.delete(doc(db, 'accessCodes', hash));
+        }
+        await batch.commit();
+      }
+      const removedSet = new Set(targets);
+      setCodes((prev) => prev.filter((c) => !removedSet.has(c.codeHash)));
+      setSelectedCodeHashes(new Set());
+      setConfirmBulkDelete(false);
+      onToast(`تم حذف ${targets.length} كود بنجاح.`, 'success');
+    } catch {
+      onToast('تعذّر حذف بعض الأكواد. تحقق من الاتصال وأعد المحاولة.', 'error');
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
   const subTabs: Array<{ id: OwnerSubTab; label: string; icon: React.ReactNode }> = [
     { id: 'codes', label: 'أكواد الدخول', icon: <KeyRound className="w-4 h-4" /> },
     { id: 'identity', label: 'الهوية والنصوص', icon: <Settings className="w-4 h-4" /> },
@@ -781,6 +827,86 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
               </div>
             )}
 
+            {codes.length > 0 && (
+              <div className="rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)]/70 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-extrabold text-[var(--sat-text-muted)] ml-1">تحديد سريع:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = Date.now();
+                      const weekMs = 7 * 24 * 60 * 60 * 1000;
+                      selectCodesByPredicate((r) => {
+                        const isExpired = Boolean(r.expiresAt && new Date(r.expiresAt).getTime() <= now);
+                        const stale = !r.lastUsedAt || now - new Date(r.lastUsedAt).getTime() > weekMs;
+                        return !r.active || isExpired || stale;
+                      }, 'غير نشطة');
+                    }}
+                    className="min-h-[30px] px-2.5 rounded-lg sat-card border border-[var(--sat-border)] text-[11px] font-bold hover:border-[var(--sat-primary)] cursor-pointer whitespace-nowrap"
+                  >
+                    غير النشطة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      selectCodesByPredicate((r) => Boolean(r.deviceId || r.lastUsedAt || r.boundIp), 'مستخدمة')
+                    }
+                    className="min-h-[30px] px-2.5 rounded-lg sat-card border border-[var(--sat-border)] text-[11px] font-bold hover:border-[var(--sat-primary)] cursor-pointer whitespace-nowrap"
+                  >
+                    المستخدمة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = Date.now();
+                      selectCodesByPredicate(
+                        (r) => Boolean(r.expiresAt && new Date(r.expiresAt).getTime() <= now),
+                        'منتهية'
+                      );
+                    }}
+                    className="min-h-[30px] px-2.5 rounded-lg sat-card border border-[var(--sat-border)] text-[11px] font-bold hover:border-[var(--sat-primary)] cursor-pointer whitespace-nowrap"
+                  >
+                    المنتهية
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectCodesByPredicate((r) => !r.active, 'موقوفة')}
+                    className="min-h-[30px] px-2.5 rounded-lg sat-card border border-[var(--sat-border)] text-[11px] font-bold hover:border-[var(--sat-primary)] cursor-pointer whitespace-nowrap"
+                  >
+                    الموقوفة
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCodeHashes(new Set(filteredCodes.map((r) => r.codeHash)))}
+                    className="min-h-[30px] px-2.5 rounded-lg sat-card border border-[var(--sat-border)] text-[11px] font-bold hover:border-[var(--sat-primary)] cursor-pointer whitespace-nowrap"
+                  >
+                    تحديد المعروض
+                  </button>
+                  {selectedCodeHashes.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCodeHashes(new Set())}
+                      className="min-h-[30px] px-2.5 rounded-lg text-[11px] font-bold text-[var(--sat-text-muted)] hover:text-[var(--sat-text)] cursor-pointer whitespace-nowrap"
+                    >
+                      إلغاء التحديد
+                    </button>
+                  )}
+                </div>
+
+                {selectedCodeHashes.size > 0 && (
+                  <button
+                    type="button"
+                    disabled={bulkDeleting}
+                    onClick={() => setConfirmBulkDelete(true)}
+                    className="min-h-[32px] px-3 rounded-lg sat-btn-danger text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span className="tabular-nums">حذف المحدد ({selectedCodeHashes.size})</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {codes.length === 0 ? (
               <p className="text-sm text-[var(--sat-text-muted)] py-6 text-center">
                 لا توجد أكواد بعد. قم بإنشاء أول كود من الأعلى.
@@ -806,17 +932,30 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                 {filteredCodes.map((rec) => {
                   const cd = computeCountdown(rec.expiresAt);
                   const act = getActivityInfo(rec, cd.status === 'expired');
+                  const isSelected = selectedCodeHashes.has(rec.codeHash);
                   return (
                     <div
                       key={rec.codeHash}
-                      className="p-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] space-y-2.5"
+                      className={`p-3 rounded-xl border space-y-2.5 transition ${
+                        isSelected
+                          ? 'border-red-500/60 bg-red-500/5'
+                          : 'border-[var(--sat-border)] bg-[var(--sat-surface-muted)]'
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2.5">
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
-                            <span dir="ltr" className="font-mono-data select-all text-[var(--sat-primary)]">
-                              {rec.plainCode || rec.mask}
-                            </span>
+                        <div className="min-w-0 flex items-start gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectCode(rec.codeHash)}
+                            aria-label={`تحديد الكود ${rec.plainCode || rec.mask}`}
+                            className="mt-1 w-4 h-4 rounded accent-[var(--sat-primary)] shrink-0 cursor-pointer"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
+                              <span dir="ltr" className="font-mono-data select-all text-[var(--sat-primary)]">
+                                {rec.plainCode || rec.mask}
+                              </span>
                             {rec.plainCode && (
                               <button
                                 type="button"
@@ -863,6 +1002,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                               </>
                             ) : null}
                           </div>
+                        </div>
                         </div>
                         <div className="flex items-center gap-1.5">
                           {(rec.deviceId || rec.boundIp) && (
@@ -1473,6 +1613,36 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {confirmBulkDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
+          <div className="w-full max-w-sm sat-card rounded-3xl p-5 shadow-2xl space-y-4">
+            <h3 className="text-base font-extrabold">تأكيد الحذف الجماعي</h3>
+            <p className="text-sm text-[var(--sat-text-muted)] leading-relaxed">
+              هل تريد حذف <strong className="text-[var(--sat-text)] tabular-nums">{selectedCodeHashes.size}</strong> كود نهائياً؟ لا يمكن التراجع عن هذا الإجراء.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setConfirmBulkDelete(false)}
+                className="min-h-[40px] px-4 rounded-xl border border-[var(--sat-border)] text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={handleBulkDeleteSelected}
+                className="min-h-[40px] px-5 rounded-xl sat-btn-danger text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {bulkDeleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                <span>تأكيد الحذف</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

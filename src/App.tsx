@@ -787,13 +787,14 @@ export default function App() {
   const handleFileSelected = async (file: File) => {
     setImporting(true);
     try {
+      const devChName = (config.developerChannelName || config.developerName || 'Esmail Galhoum').trim();
       const parsed = await parseReceiverFile(file, {
         profile,
         encoding,
-        developerName: config.developerName,
-        developerChannelName: config.developerChannelName,
-        autoAddDevChannel: false,
-        preserveOriginalStrictly: true,
+        developerName: config.developerName || 'Esmail Galhoum',
+        developerChannelName: devChName,
+        autoAddDevChannel: true,
+        preserveOriginalStrictly: false,
       });
       setDataset(parsed);
       if (parsed.channels.length > 0) {
@@ -836,12 +837,20 @@ export default function App() {
     const onChatLoadDataset = (ev: Event) => {
       const parsed = (ev as CustomEvent<ParsedDataset>).detail;
       if (!parsed || !Array.isArray(parsed.channels) || parsed.channels.length === 0) return;
+      const devChName = (config.developerChannelName || config.developerName || 'Esmail Galhoum').trim();
+      const chsWithDev = ensureDeveloperChannelOnSatellites(
+        parsed.channels,
+        parsed.satellites,
+        devChName,
+        config.developerName || 'Esmail Galhoum',
+        true
+      );
       setDataset(parsed);
       setUndoStack([]);
       setRedoStack([]);
-      setOriginalSnapshot(cloneSnapshot(parsed.satellites, parsed.channels, `الأصل: ${parsed.fileName}`));
+      setOriginalSnapshot(cloneSnapshot(parsed.satellites, chsWithDev, `الأصل: ${parsed.fileName}`));
       setSatellites(parsed.satellites);
-      setChannels(parsed.channels);
+      setChannels(chsWithDev);
       setSelectedSatId('all');
       setCategoryFilter('all');
       setTypeFilter('all');
@@ -867,37 +876,75 @@ export default function App() {
 
   const handleReparseCurrent = (nextEncoding: EncodingOption, nextProfile: ReceiverProfileId) => {
     if (!dataset?.rawBytes) return;
-    const parsed = parseReceiverBytes(
-      dataset.fileName,
-      dataset.rawBytes,
-      {
-        profile: nextProfile,
-        encoding: nextEncoding,
-        developerName: config.developerName,
-        developerChannelName: config.developerChannelName,
-        autoAddDevChannel: false,
-        preserveOriginalStrictly: true,
-      },
-      dataset.archiveSourceName
-    );
-    setDataset(parsed);
-    if (parsed.channels.length > 0) {
-      setOriginalSnapshot(cloneSnapshot(parsed.satellites, parsed.channels, `الأصل: ${parsed.fileName}`));
-      setSatellites(parsed.satellites);
-      setChannels(parsed.channels);
-      setSelectedSatId('all');
-      appendLog(
-        'إعادة قراءة بترميز مختلف',
-        `${parsed.encodingUsed}`,
-        parsed.channels.length,
-        parsed.satellites.length,
-        parsed.fileName
-      );
-      showToast(`تمت إعادة القراءة بترميز ${parsed.encodingUsed} (${parsed.channels.length} قناة).`, 'success');
-    } else {
-      showToast(parsed.warnings[0] || 'لم تُكتشف قنوات واضحة بهذا الترميز.', 'error');
-    }
+    const rawBytes = dataset.rawBytes;
+    const fileName = dataset.fileName;
+    const archiveSourceName = dataset.archiveSourceName;
+    const devChName = (config.developerChannelName || config.developerName || 'Esmail Galhoum').trim();
+    setImporting(true);
+    window.setTimeout(() => {
+      try {
+        const parsed = parseReceiverBytes(
+          fileName,
+          rawBytes,
+          {
+            profile: nextProfile,
+            encoding: nextEncoding,
+            developerName: config.developerName || 'Esmail Galhoum',
+            developerChannelName: devChName,
+            autoAddDevChannel: true,
+            preserveOriginalStrictly: false,
+          },
+          archiveSourceName
+        );
+        setDataset(parsed);
+        if (parsed.channels.length > 0) {
+          setOriginalSnapshot(cloneSnapshot(parsed.satellites, parsed.channels, `الأصل: ${parsed.fileName}`));
+          setSatellites(parsed.satellites);
+          setChannels(parsed.channels);
+          setSelectedSatId('all');
+          appendLog(
+            'إعادة قراءة بترميز مختلف',
+            `${parsed.encodingUsed}`,
+            parsed.channels.length,
+            parsed.satellites.length,
+            parsed.fileName
+          );
+          showToast(`تمت إعادة القراءة بترميز ${parsed.encodingUsed} (${parsed.channels.length} قناة).`, 'success');
+        } else {
+          showToast(parsed.warnings[0] || 'لم تُكتشف قنوات واضحة بهذا الترميز.', 'error');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'تعذرت إعادة قراءة الملف.', 'error');
+      } finally {
+        setImporting(false);
+      }
+    }, 16);
   };
+
+  // Automatically keep Esmail Galhoum pinned at the very end of every loaded satellite
+  useEffect(() => {
+    if (satellites.length === 0 || channels.length === 0) return;
+    const devChName = (config.developerChannelName || config.developerName || 'Esmail Galhoum').trim();
+    const devLower = devChName.toLowerCase();
+    const lastBySat = new Map<string, Channel>();
+    for (const ch of channels) {
+      lastBySat.set(ch.satelliteId, ch);
+    }
+    const needsPin = satellites.some((sat) => {
+      const last = lastBySat.get(sat.id);
+      return !last || (!last.isDeveloperChannel && last.name.trim().toLowerCase() !== devLower);
+    });
+    if (!needsPin) return;
+    setChannels((prev) =>
+      ensureDeveloperChannelOnSatellites(
+        prev,
+        satellites,
+        devChName,
+        config.developerName || 'Esmail Galhoum',
+        true
+      )
+    );
+  }, [satellites, channels, config.developerChannelName, config.developerName]);
 
   const handleInspectEncodings = useCallback(() => {
     if (!dataset?.rawBytes) return [];

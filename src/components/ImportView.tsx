@@ -1,5 +1,5 @@
 import { CheckCircle2, Eye, FileUp, Loader2, RefreshCw } from 'lucide-react';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ENCODING_OPTIONS,
   RECEIVER_PROFILES,
@@ -35,20 +35,41 @@ export const ImportView: React.FC<ImportViewProps> = ({
   const fileRef = useRef<HTMLInputElement>(null);
   const [inspectTick, setInspectTick] = useState(0);
 
+  const [previews, setPreviews] = useState<EncodingPreviewItem[]>([]);
+  const [inspecting, setInspecting] = useState(false);
+
   const rawBytes = currentDataset?.rawBytes;
   const activeEnc = currentDataset?.encodingUsed;
 
-  // Automatically inspect encodings whenever a file is loaded so preview is visible by default
-  const previews = useMemo(() => {
-    if (!rawBytes) return [];
-    void inspectTick;
-    const list = onInspectEncodings();
-    if (!activeEnc) return list;
-    return [...list].sort((a, b) => {
-      if (a.encoding === activeEnc && b.encoding !== activeEnc) return -1;
-      if (b.encoding === activeEnc && a.encoding !== activeEnc) return 1;
-      return b.readabilityScore - a.readabilityScore;
-    });
+  // Automatically inspect encodings asynchronously whenever a file is loaded so UI stays fluid
+  useEffect(() => {
+    if (!rawBytes) {
+      setPreviews([]);
+      setInspecting(false);
+      return;
+    }
+    let cancelled = false;
+    setInspecting(true);
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      try {
+        const list = onInspectEncodings();
+        const sorted = activeEnc
+          ? [...list].sort((a, b) => {
+              if (a.encoding === activeEnc && b.encoding !== activeEnc) return -1;
+              if (b.encoding === activeEnc && a.encoding !== activeEnc) return 1;
+              return b.readabilityScore - a.readabilityScore;
+            })
+          : list;
+        if (!cancelled) setPreviews(sorted);
+      } finally {
+        if (!cancelled) setInspecting(false);
+      }
+    }, 16);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [rawBytes, activeEnc, inspectTick, onInspectEncodings]);
 
   const effectiveSelectEncoding: EncodingOption =
@@ -194,16 +215,22 @@ export const ImportView: React.FC<ImportViewProps> = ({
       </div>
 
       {/* Inline Encoding Preview (ALWAYS visible by default when a file is loaded) */}
-      {currentDataset?.rawBytes && previews.length > 0 && (
+      {currentDataset?.rawBytes && (inspecting || previews.length > 0) && (
         <div className="sat-card rounded-2xl p-4 space-y-3 border border-[var(--sat-primary)]/25">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-extrabold flex items-center gap-1.5">
-                <Eye className="w-4 h-4 sat-text-primary" />
+                {inspecting ? (
+                  <Loader2 className="w-4 h-4 sat-text-primary animate-spin" />
+                ) : (
+                  <Eye className="w-4 h-4 sat-text-primary" />
+                )}
                 <span>فحص ومعاينة الترميزات</span>
               </h3>
               <p className="text-xs text-[var(--sat-text-muted)]">
-                تم اختيار ترميز الملف تلقائياً — ويمكنك التبديل لأي ترميز آخر بضغطة واحدة.
+                {inspecting
+                  ? 'جارٍ فحص الترميزات بسرعة...'
+                  : 'تم اختيار ترميز الملف تلقائياً — ويمكنك التبديل لأي ترميز آخر بضغطة واحدة.'}
               </p>
             </div>
           </div>

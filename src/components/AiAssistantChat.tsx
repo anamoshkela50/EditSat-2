@@ -447,6 +447,60 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
   const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
   const [mode, setMode] = useState<'fast' | 'smart'>('fast');
+function detectInlineVoicePref(text: string): { lang?: 'ar-eg' | 'ar-msa' | 'en'; voice?: 'male' | 'female' } {
+  const t = text.trim();
+  if (!t) return {};
+  const out: { lang?: 'ar-eg' | 'ar-msa' | 'en'; voice?: 'male' | 'female' } = {};
+  const wantsVoiceSwitch =
+    /(صوت|تكلم|اتكلم|احكي|رد|غير|خلّي|خلي|switch|speak|voice|change|talk|accent|لهج|لغ)/i.test(t) ||
+    t.length <= 28;
+  if (wantsVoiceSwitch) {
+    if (/(راجل|رجل|شاب|شب|ولد|ذكر|رجالي|رجولي|صوت\s*أب|صوت\s*ولد|male|man|guy|boy|masculine)/i.test(t)) {
+      out.voice = 'male';
+    } else if (/(بنت|ست|أنثى|انثى|امرأة|امراه|سيدة|سيده|نسائي|حريمي|female|woman|girl|lady|feminine)/i.test(t)) {
+      out.voice = 'female';
+    }
+    if (/(إنجليزي|انجليزي|انقلش|انجلش|english|\ben\b)/i.test(t)) {
+      out.lang = 'en';
+    } else if (/(فصحى|فصحي|العربية\s*الفصحى|لغة\s*عربية\s*فصحى|fusha|msa|formal\s*arabic)/i.test(t)) {
+      out.lang = 'ar-msa';
+    } else if (/(مصري|المصري|مصريه|مصرية|عامي|عامية|عاميه|بالبلدي|egyptian|masri)/i.test(t)) {
+      out.lang = 'ar-eg';
+    }
+  }
+  return out;
+}
+
+const SET_TAG_RE = /\[\[SET:(\{[\s\S]*?\})\]\]/gi;
+const PARTIAL_SET_TAG_RE = /\[\[SET:[^\]]*$/i;
+
+function extractAndStripSettings(rawText: string): {
+  cleanText: string;
+  lang?: 'ar-eg' | 'ar-msa' | 'en';
+  voice?: 'male' | 'female';
+} {
+  let lang: 'ar-eg' | 'ar-msa' | 'en' | undefined;
+  let voice: 'male' | 'female' | undefined;
+  const cleanText = rawText
+    .replace(SET_TAG_RE, (_m, jsonStr) => {
+      try {
+        const parsed = JSON.parse(String(jsonStr)) as { lang?: string; voice?: string };
+        if (parsed.lang === 'ar-eg' || parsed.lang === 'ar-msa' || parsed.lang === 'en') {
+          lang = parsed.lang;
+        }
+        if (parsed.voice === 'male' || parsed.voice === 'female') {
+          voice = parsed.voice;
+        }
+      } catch {
+        // ignore malformed control tag
+      }
+      return '';
+    })
+    .replace(PARTIAL_SET_TAG_RE, '')
+    .trimEnd();
+  return { cleanText, lang, voice };
+}
+
   const [replyLang, setReplyLang] = useState<'ar-eg' | 'ar-msa' | 'en'>(() => {
     try {
       const saved = localStorage.getItem('editsat_ai_reply_lang_v1');
@@ -455,6 +509,15 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
       // ignore storage errors
     }
     return 'ar-eg';
+  });
+  const [voiceGender, setVoiceGender] = useState<'female' | 'male'>(() => {
+    try {
+      const saved = localStorage.getItem('editsat_ai_voice_gender_v1');
+      if (saved === 'male' || saved === 'female') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'female';
   });
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -465,6 +528,15 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
     setReplyLang(next);
     try {
       localStorage.setItem('editsat_ai_reply_lang_v1', next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const changeVoiceGender = (next: 'female' | 'male') => {
+    setVoiceGender(next);
+    try {
+      localStorage.setItem('editsat_ai_voice_gender_v1', next);
     } catch {
       // ignore storage errors
     }
@@ -702,12 +774,20 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
     setTtsLoadingIdx(null);
   };
 
-  const speakWithBrowserFallback = (text: string, myGen: number, onEnd?: () => void) => {
+  const speakWithBrowserFallback = (
+    text: string,
+    myGen: number,
+    onEnd?: () => void,
+    overrideLang?: 'ar-eg' | 'ar-msa' | 'en',
+    overrideGender?: 'female' | 'male'
+  ) => {
     if (myGen !== speechGenRef.current) return;
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       onEnd?.();
       return;
     }
+    const effLang = overrideLang || replyLang;
+    const effGender = overrideGender || voiceGender;
     let finished = false;
     const doneOnce = () => {
       if (finished || myGen !== speechGenRef.current) return;
@@ -718,6 +798,7 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
     try {
       window.speechSynthesis.cancel();
       const cleaned = text
+        .replace(/\[\[SET:\{[\s\S]*?\}\]\]/gi, '')
         .replace(/```[\s\S]*?```/g, ' تم تجهيز الملف للتحميل. ')
         .replace(/[#*_`>|]/g, ' ')
         .replace(/\s+/g, ' ')
@@ -727,19 +808,31 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
         return;
       }
       const utter = new SpeechSynthesisUtterance(cleaned);
-      const targetLang = replyLang === 'en' ? 'en-US' : replyLang === 'ar-msa' ? 'ar-SA' : 'ar-EG';
+      const targetLang = effLang === 'en' ? 'en-US' : effLang === 'ar-msa' ? 'ar-SA' : 'ar-EG';
       utter.lang = targetLang;
-      utter.rate = replyLang === 'en' ? 1.0 : 1.03;
+      utter.rate = effLang === 'en' ? 1.0 : 1.03;
+      utter.pitch = effGender === 'male' ? 0.84 : 1.08;
       const voices = window.speechSynthesis.getVoices();
+      const maleRe = /(male|man|daniel|david|mark|george|tarik|majed|omar|hamed|maged|shakir|ahmed|hamdan|bassel|naayf|rami|fahed|zayed|moaz|yousef|karim|charon|fenrir|puck)/i;
+      const femaleRe = /(female|woman|zira|samantha|victoria|karen|salma|laila|mariam|fatima|noura|rana|amira|sana|zariyah|hoda|amina|dalia|kore|zephyr)/i;
+      const genderRe = effGender === 'male' ? maleRe : femaleRe;
+      const langPool =
+        effLang === 'en'
+          ? voices.filter((v) => /^en/i.test(v.lang))
+          : voices.filter((v) => /^ar/i.test(v.lang));
       const matchedVoice =
-        replyLang === 'en'
-          ? voices.find((v) => /en-US/i.test(v.lang)) || voices.find((v) => /^en/i.test(v.lang))
-          : replyLang === 'ar-msa'
-          ? voices.find((v) => /ar-SA/i.test(v.lang)) ||
-            voices.find((v) => /^ar/i.test(v.lang))
-          : voices.find((v) => /ar-EG/i.test(v.lang)) ||
-            voices.find((v) => /ar-SA/i.test(v.lang)) ||
-            voices.find((v) => /^ar/i.test(v.lang));
+        (effLang === 'ar-eg'
+          ? langPool.find((v) => /ar-EG/i.test(v.lang) && genderRe.test(v.name)) ||
+            langPool.find((v) => genderRe.test(v.name)) ||
+            langPool.find((v) => /ar-EG/i.test(v.lang)) ||
+            langPool.find((v) => /ar-SA/i.test(v.lang))
+          : effLang === 'ar-msa'
+          ? langPool.find((v) => /ar-SA/i.test(v.lang) && genderRe.test(v.name)) ||
+            langPool.find((v) => genderRe.test(v.name)) ||
+            langPool.find((v) => /ar-SA/i.test(v.lang))
+          : langPool.find((v) => /en-US/i.test(v.lang) && genderRe.test(v.name)) ||
+            langPool.find((v) => genderRe.test(v.name)) ||
+            langPool.find((v) => /en-US/i.test(v.lang))) || langPool[0];
       if (matchedVoice) utter.voice = matchedVoice;
       utter.onend = doneOnce;
       utter.onerror = doneOnce;
@@ -749,11 +842,20 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
     }
   };
 
-  const speakText = async (text: string, msgIdx: number | null = null, onEnd?: () => void) => {
+  const speakText = async (
+    text: string,
+    msgIdx: number | null = null,
+    onEnd?: () => void,
+    overrideLang?: 'ar-eg' | 'ar-msa' | 'en',
+    overrideGender?: 'female' | 'male'
+  ) => {
     // Pause live mic strictly BEFORE speaking so AI never hears its own voice and replies twice
     pauseSpeechRec();
     stopAllSpeech();
     const myGen = speechGenRef.current;
+    const effLang = overrideLang || replyLang;
+    const effGender = overrideGender || voiceGender;
+    const cleanSpeechText = extractAndStripSettings(text).cleanText;
 
     let finished = false;
     const finishOnce = () => {
@@ -773,7 +875,7 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
     if (msgIdx !== null) setTtsLoadingIdx(msgIdx);
     const ttsAbort = new AbortController();
     const ttsTimer = isFastCall
-      ? window.setTimeout(() => ttsAbort.abort(), 2400)
+      ? window.setTimeout(() => ttsAbort.abort(), 3400)
       : null;
 
     try {
@@ -781,7 +883,12 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: ttsAbort.signal,
-        body: JSON.stringify({ text, voice: 'Kore', fast: isFastCall, lang: replyLang }),
+        body: JSON.stringify({
+          text: cleanSpeechText,
+          gender: effGender,
+          fast: isFastCall,
+          lang: effLang,
+        }),
       });
       if (ttsTimer !== null) window.clearTimeout(ttsTimer);
       if (myGen !== speechGenRef.current) return;
@@ -799,7 +906,7 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
       audio.onerror = () => {
         if (myGen !== speechGenRef.current) return;
         if (audioPlayerRef.current === audio) audioPlayerRef.current = null;
-        speakWithBrowserFallback(text, myGen, finishOnce);
+        speakWithBrowserFallback(cleanSpeechText, myGen, finishOnce, effLang, effGender);
       };
       await audio.play();
     } catch {
@@ -809,8 +916,8 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
         setTtsLoadingIdx(null);
         setSpeakingIdx(msgIdx);
       }
-      // Instant zero-latency Arabic speech fallback so live calls never stall!
-      speakWithBrowserFallback(text, myGen, finishOnce);
+      // Instant zero-latency speech fallback matched to dialect & gender
+      speakWithBrowserFallback(cleanSpeechText, myGen, finishOnce, effLang, effGender);
     }
   };
 
@@ -1109,6 +1216,13 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
     const targetThreadId = activeThread?.id || startNewChatThread().id;
     const isVoiceReply = forceVoiceMode || voiceCallActiveRef.current || autoSpeak || atts.some((a) => a.kind === 'audio');
 
+    // Immediately detect dialect / voice gender requests typed or spoken by the user
+    const inlinePref = detectInlineVoicePref(q);
+    let effectiveLang: 'ar-eg' | 'ar-msa' | 'en' = inlinePref.lang || replyLang;
+    let effectiveGender: 'female' | 'male' = inlinePref.voice || voiceGender;
+    if (inlinePref.lang && inlinePref.lang !== replyLang) changeReplyLang(inlinePref.lang);
+    if (inlinePref.voice && inlinePref.voice !== voiceGender) changeVoiceGender(inlinePref.voice);
+
     const userMsg: ChatMessage = {
       role: 'user',
       text: q || (atts.some((a) => a.kind === 'audio') ? '🎤 رسالة صوتية' : atts.length === 1 ? `مرفق: ${atts[0].name}` : `تم إرفاق ${atts.length} ملفات`),
@@ -1142,7 +1256,8 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
         body: JSON.stringify({
           question: q,
           mode,
-          replyLang,
+          replyLang: effectiveLang,
+          voiceGender: effectiveGender,
           voiceMode: Boolean(voiceCallActiveRef.current),
           history: nextHist.slice(voiceCallActiveRef.current ? -4 : -6).map((m) => ({
             role: m.role,
@@ -1168,7 +1283,16 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
       const reader = res.body?.getReader();
       if (!reader) {
         const data = await res.json();
-        finalAssistantText = String(data.reply || '');
+        const parsed = extractAndStripSettings(String(data.reply || ''));
+        if (parsed.lang) {
+          effectiveLang = parsed.lang;
+          changeReplyLang(parsed.lang);
+        }
+        if (parsed.voice) {
+          effectiveGender = parsed.voice;
+          changeVoiceGender(parsed.voice);
+        }
+        finalAssistantText = parsed.cleanText;
         const finalMsgs = withPlaceholder.map((m, i) =>
           i === assistantIndex ? { ...m, text: finalAssistantText } : m
         );
@@ -1200,8 +1324,19 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
           const now = Date.now();
           if (!persist && now - lastFlush < 60) return;
           lastFlush = now;
+          const parsed = extractAndStripSettings(fullText);
+          if (persist) {
+            if (parsed.lang) {
+              effectiveLang = parsed.lang;
+              changeReplyLang(parsed.lang);
+            }
+            if (parsed.voice) {
+              effectiveGender = parsed.voice;
+              changeVoiceGender(parsed.voice);
+            }
+          }
           const updated = withPlaceholder.map((m, i) =>
-            i === assistantIndex ? { ...m, text: fullText } : m
+            i === assistantIndex ? { ...m, text: parsed.cleanText } : m
           );
           updateMessagesPersisted(targetThreadId, updated, persist);
         };
@@ -1225,20 +1360,35 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
           }
         }
         flushText(true);
-        finalAssistantText = fullText;
+        const parsedFinal = extractAndStripSettings(fullText);
+        if (parsedFinal.lang) {
+          effectiveLang = parsedFinal.lang;
+          changeReplyLang(parsedFinal.lang);
+        }
+        if (parsedFinal.voice) {
+          effectiveGender = parsedFinal.voice;
+          changeVoiceGender(parsedFinal.voice);
+        }
+        finalAssistantText = parsedFinal.cleanText;
       }
 
       if (finalAssistantText && isVoiceReply && abortRef.current === ctrl) {
         if (voiceCallActiveRef.current) {
           setVoicePhase('speaking');
           setVoiceCaption(finalAssistantText.slice(0, 140) + (finalAssistantText.length > 140 ? '…' : ''));
-          speakText(finalAssistantText, assistantIndex, () => {
-            if (voiceCallActiveRef.current) {
-              scheduleNextListeningTurn(320);
-            }
-          });
+          speakText(
+            finalAssistantText,
+            assistantIndex,
+            () => {
+              if (voiceCallActiveRef.current) {
+                scheduleNextListeningTurn(320);
+              }
+            },
+            effectiveLang,
+            effectiveGender
+          );
         } else {
-          speakText(finalAssistantText, assistantIndex);
+          speakText(finalAssistantText, assistantIndex, undefined, effectiveLang, effectiveGender);
         }
       }
     } catch (err) {
@@ -1314,7 +1464,7 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
             <button
               type="button"
               onClick={() => setMode('fast')}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
                 mode === 'fast'
                   ? 'bg-[var(--sat-primary)] text-white'
                   : 'text-[var(--sat-ink-muted)] hover:text-[var(--sat-ink)]'
@@ -1326,7 +1476,7 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
             <button
               type="button"
               onClick={() => setMode('smart')}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
                 mode === 'smart'
                   ? 'bg-[var(--sat-primary)] text-white'
                   : 'text-[var(--sat-ink-muted)] hover:text-[var(--sat-ink)]'
@@ -1335,33 +1485,6 @@ export const AiAssistantChat: React.FC<AiAssistantChatProps> = ({
               <Sparkles className="w-3 h-3 shrink-0" />
               <span>متعمق</span>
             </button>
-          </div>
-
-          <div
-            role="group"
-            aria-label="لغة الرد والصوت"
-            className="flex items-center gap-0.5 bg-[var(--sat-surface)] p-0.5 rounded-xl border border-[var(--sat-line)] shrink-0"
-          >
-            {(
-              [
-                ['ar-eg', 'مصري'],
-                ['ar-msa', 'فصحى'],
-                ['en', 'EN'],
-              ] as const
-            ).map(([code, label]) => (
-              <button
-                key={code}
-                type="button"
-                onClick={() => changeReplyLang(code)}
-                className={`px-2 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition ${
-                  replyLang === code
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-[var(--sat-ink-muted)] hover:text-[var(--sat-ink)]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
           </div>
         </div>
 

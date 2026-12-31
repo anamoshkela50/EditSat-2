@@ -311,7 +311,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   appSubtitle: 'محرر قنوات وأقمار الريسيفر الاحترافي',
   developerName: 'Esmail Galhoum',
   developerChannelName: 'Esmail Galhoum',
-  autoAddDevChannel: false,
+  autoAddDevChannel: true,
   announcement: '',
   showAnnouncement: false,
   maintenanceMode: false,

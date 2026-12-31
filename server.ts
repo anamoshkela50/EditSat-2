@@ -1654,6 +1654,8 @@ JSON فقط:
     const rawLang = typeof req.body?.replyLang === 'string' ? req.body.replyLang.toLowerCase() : 'ar-eg';
     const replyLang: 'ar-eg' | 'ar-msa' | 'en' =
       rawLang === 'en' ? 'en' : rawLang === 'ar-msa' ? 'ar-msa' : 'ar-eg';
+    const voiceGender: 'male' | 'female' =
+      req.body?.voiceGender === 'male' ? 'male' : 'female';
     const isVoiceTurn = Boolean(req.body?.voiceMode);
     const maxTurns = isVoiceTurn ? 4 : 6;
     const maxTurnChars = isVoiceTurn ? 450 : 950;
@@ -1772,6 +1774,10 @@ JSON فقط:
 
     const systemInstruction = `أنت "مساعدك الشخصي"، من تطوير إسماعيل — مساعد ذكي شامل وسريع ينفّذ أي طلب في أي مجال فوراً وباحترافية.
 ${langRule}
+- قاعدة التحكم الذاتي باللغة والصوت (مهمة جداً):
+  • الحالة الحالية: اللغة=${replyLang === 'en' ? 'English' : replyLang === 'ar-msa' ? 'فصحى' : 'مصري عامية'}، الصوت=${voiceGender === 'male' ? 'راجل (male)' : 'ست/بنت (female)'}.
+  • لو المستخدم طلب منك بالكلام أو الكتابة تغيّر اللهجة/اللغة (مثلاً: "اتكلم مصري"، "بالمصري"، "عامية"، "اتكلم فصحى"، "بالفصحى"، "speak English"، "إنجليزي") أو تغيّر نوع الصوت (مثلاً: "خلي صوتك راجل"، "صوت رجل"، "صوت شب"، "صوت بنت"، "صوت ست"، "صوت أنثى"، "male voice"، "female voice")، نفّذ الطلب فوراً وردّ بنفس الإعداد الجديد وأضف **في آخر سطر فقط** العلامة السرية التالية (بدون شرحها):
+    \`[[SET:{"lang":"ar-eg","voice":"male"}]]\` (اكتب فقط الحقول المطلوب تغييرها: \`"lang"\` بقيمة \`"ar-eg"\` أو \`"ar-msa"\` أو \`"en"\`، و\`"voice"\` بقيمة \`"male"\` أو \`"female"\`).
 - قاعدة الهوية: إذا سألك المستخدم فقط "من أنت" أو "ما اسمك" أو "من طورك" أو "مين عملك" أو "who are you" أجب بجملة واحدة فقط: ${identityAnswer} دون أي تفاصيل عن نماذج أو شركات خارجية.
 - قاعدة الاكتمال الصارمة (مهمة جداً): أعطِ دائماً الإجابة **كاملة ومتماسكة من البداية للنهاية في نفس الرسالة** دون بتر أو توقف في المنتصف أو تقسيمها على رسالتين.
 - قاعدة الأسلوب الصارمة:
@@ -1960,9 +1966,14 @@ ${voiceRule}
     try {
       const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
       const fastMode = Boolean(req.body?.fast);
-      const voice = typeof req.body?.voice === 'string' ? req.body.voice.trim() : 'Kore';
+      const rawGender = typeof req.body?.gender === 'string' ? req.body.gender.toLowerCase().trim() : '';
+      const rawVoice = typeof req.body?.voice === 'string' ? req.body.voice.trim() : '';
       const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
-      const safeVoice = allowedVoices.has(voice) ? voice : 'Kore';
+      const safeVoice = allowedVoices.has(rawVoice)
+        ? rawVoice
+        : rawGender === 'male'
+        ? 'Charon'
+        : 'Kore';
 
       const rawLang = typeof req.body?.lang === 'string' ? req.body.lang.toLowerCase() : 'ar-eg';
       const ttsLang: 'ar-eg' | 'ar-msa' | 'en' =
@@ -1975,8 +1986,9 @@ ${voiceRule}
           ? ' تم تجهيز الملف للتحميل. '
           : ' الملف جاهز للتحميل دلوقتي. ';
 
-      // Strip code/file blocks, tables & markdown so speech sounds crisp & synthesizes fast
+      // Strip hidden control tags, code/file blocks, tables & markdown so speech sounds crisp & synthesizes fast
       const cleaned = rawText
+        .replace(/\[\[SET:\{[\s\S]*?\}\]\]/gi, '')
         .replace(/```[\s\S]*?```/g, fileReadyPhrase)
         .replace(/\|[^\n]+\|/g, ' ')
         .replace(/https?:\/\/\S+/g, ' ')
@@ -1992,12 +2004,13 @@ ${voiceRule}
       }
 
       const bcp47Lang = ttsLang === 'en' ? 'en-US' : ttsLang === 'ar-msa' ? 'ar-SA' : 'ar-EG';
+      const genderHint = rawGender === 'male' ? 'masculine male' : 'feminine female';
       const ttsStyle =
         ttsLang === 'en'
-          ? 'Natural, crisp, friendly, conversational English assistant voice'
+          ? `Natural, crisp, friendly, conversational ${genderHint} English assistant voice`
           : ttsLang === 'ar-msa'
-          ? 'Clear, natural, articulate Modern Standard Arabic (Fusha) assistant voice, warm and direct'
-          : 'Natural, warm, fast, friendly Egyptian colloquial Arabic (Masri) accent, everyday conversational tone, not formal classical Arabic';
+          ? `Clear, natural, articulate ${genderHint} Modern Standard Arabic (Fusha) assistant voice, warm and direct`
+          : `Natural, warm, fast, friendly ${genderHint} Egyptian colloquial Arabic (Masri) accent, everyday conversational tone, not formal classical Arabic`;
 
       const audioAi = getAudioAiClient();
       const interaction = await audioAi.interactions.create({
