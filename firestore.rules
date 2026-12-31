@@ -103,7 +103,8 @@ service cloud.firestore {
       return data.keys().hasAll(['codeHash', 'mask', 'active', 'deviceId', 'createdAt', 'createdBy'])
         && data.keys().hasOnly([
           'codeHash', 'plainCode', 'mask', 'label', 'active', 'expiresAt',
-          'deviceId', 'boundIp', 'lastIp', 'receiverType', 'durationDays', 'renewCount', 'lastRenewedAt',
+          'deviceId', 'deviceFingerprint', 'deviceLabel', 'passkeyCredId', 'passkeyLabel',
+          'boundIp', 'lastIp', 'receiverType', 'durationDays', 'renewCount', 'lastRenewedAt',
           'lastUsedAt', 'createdAt', 'updatedAt', 'createdBy'
         ])
         && isValidCodeHash(data.codeHash)
@@ -111,6 +112,10 @@ service cloud.firestore {
         && data.mask is string && data.mask.size() >= 4 && data.mask.size() <= 32
         && data.active is bool
         && data.deviceId is string && data.deviceId.size() <= 128
+        && (!('deviceFingerprint' in data) || (data.deviceFingerprint is string && data.deviceFingerprint.size() <= 128))
+        && (!('deviceLabel' in data) || (data.deviceLabel is string && data.deviceLabel.size() <= 120))
+        && (!('passkeyCredId' in data) || (data.passkeyCredId is string && data.passkeyCredId.size() <= 512))
+        && (!('passkeyLabel' in data) || (data.passkeyLabel is string && data.passkeyLabel.size() <= 80))
         && (!('boundIp' in data) || (data.boundIp is string && data.boundIp.size() <= 64))
         && (!('lastIp' in data) || (data.lastIp is string && data.lastIp.size() <= 64))
         && data.createdAt is timestamp
@@ -280,19 +285,28 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
         ) || (
-          incoming().diff(existing()).affectedKeys().hasOnly(['deviceId', 'boundIp', 'lastIp', 'lastUsedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'deviceId', 'deviceFingerprint', 'deviceLabel',
+            'passkeyCredId', 'passkeyLabel', 'lastIp', 'lastUsedAt'
+          ])
           && existing().active == true
           && (existing().expiresAt == null || existing().expiresAt > request.time)
-          && (existing().deviceId == '' || existing().deviceId == incoming().deviceId)
           && (
-            !('boundIp' in incoming())
-            || !('boundIp' in existing())
-            || existing().boundIp == ''
-            || existing().boundIp == incoming().boundIp
+            (
+              'deviceFingerprint' in existing()
+              && existing().deviceFingerprint is string
+              && existing().deviceFingerprint.size() >= 12
+              && 'deviceFingerprint' in incoming()
+              && incoming().deviceFingerprint == existing().deviceFingerprint
+            ) || (
+              (!('deviceFingerprint' in existing()) || existing().deviceFingerprint == '')
+              && (existing().deviceId == '' || existing().deviceId == incoming().deviceId)
+            )
           )
           && incoming().deviceId is string
           && incoming().deviceId.size() >= 8
           && incoming().deviceId.size() <= 128
+          && (!('deviceFingerprint' in incoming()) || incoming().deviceFingerprint == '' || (incoming().deviceFingerprint is string && incoming().deviceFingerprint.size() >= 12 && incoming().deviceFingerprint.size() <= 128))
           && incoming().lastUsedAt == request.time
         )
       );

@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -1641,6 +1642,256 @@ JSON فقط:
       '';
     const ip = raw.trim().replace(/^::ffff:/, '').slice(0, 64);
     res.json({ ip });
+  });
+
+  // =========================================================================
+  // Server-side Owner Password Authentication (no hardcoded passwords!)
+  // Uses OWNER_PASSWORD env var if set; otherwise stores a salted scrypt hash
+  // in data/owner-auth.json (mode 0600) configured via one-time setup.
+  // =========================================================================
+  const OWNER_AUTH_FILE = path.join(__dirname, 'data', 'owner-auth.json');
+  const OWNER_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+  const OWNER_RATE_WINDOW_MS = 5 * 60 * 1000;
+  const OWNER_RATE_MAX_ATTEMPTS = 8;
+
+  type OwnerAuthStore = {
+    saltHex: string;
+    hashHex: string;
+    updatedAt: string;
+  };
+
+  const ownerSessions = new Map<string, number>();
+  const ownerLoginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+  const getClientIp = (req: Request): string => {
+    const xff = req.headers['x-forwarded-for'];
+    const raw =
+      (Array.isArray(xff) ? xff[0] : typeof xff === 'string' ? xff.split(',')[0] : '') ||
+      req.ip ||
+      req.socket?.remoteAddress ||
+      'unknown';
+    return raw.trim().replace(/^::ffff:/, '').slice(0, 64) || 'unknown';
+  };
+
+  const hashPasswordScrypt = (password: string): OwnerAuthStore => {
+    const salt = crypto.randomBytes(16);
+    const derived = crypto.scryptSync(password, salt, 64);
+    return {
+      saltHex: salt.toString('hex'),
+      hashHex: derived.toString('hex'),
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  const verifyPasswordScrypt = (password: string, store: OwnerAuthStore): boolean => {
+    try {
+      const salt = Buffer.from(store.saltHex, 'hex');
+      const expected = Buffer.from(store.hashHex, 'hex');
+      if (salt.length === 0 || expected.length === 0) return false;
+      const derived = crypto.scryptSync(password, salt, expected.length);
+      return crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  };
+
+  const verifyPasswordPlainTimingSafe = (candidate: string, expected: string): boolean => {
+    const a = crypto.createHash('sha256').update(candidate, 'utf8').digest();
+    const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
+    return crypto.timingSafeEqual(a, b);
+  };
+
+  const readOwnerAuthStore = (): OwnerAuthStore | null => {
+    try {
+      if (!fs.existsSync(OWNER_AUTH_FILE)) return null;
+      const raw = JSON.parse(fs.readFileSync(OWNER_AUTH_FILE, 'utf8')) as Partial<OwnerAuthStore>;
+      if (typeof raw?.saltHex === 'string' && typeof raw?.hashHex === 'string' && raw.saltHex && raw.hashHex) {
+        return {
+          saltHex: raw.saltHex,
+          hashHex: raw.hashHex,
+          updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeOwnerAuthStore = (store: OwnerAuthStore): void => {
+    const dir = path.dirname(OWNER_AUTH_FILE);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmpPath = `${OWNER_AUTH_FILE}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, OWNER_AUTH_FILE);
+    try {
+      fs.chmodSync(OWNER_AUTH_FILE, 0o600);
+    } catch {
+      // ignore on platforms that don't support chmod
+    }
+  };
+
+  const getOwnerPasswordSource = (): 'env' | 'store' | 'unset' => {
+    if (process.env.OWNER_PASSWORD && process.env.OWNER_PASSWORD.trim().length > 0) return 'env';
+    if (readOwnerAuthStore()) return 'store';
+    return 'unset';
+  };
+
+  const issueOwnerToken = (): string => {
+    const now = Date.now();
+    for (const [tok, exp] of ownerSessions) {
+      if (exp <= now) ownerSessions.delete(tok);
+    }
+    const token = crypto.randomBytes(32).toString('hex');
+    ownerSessions.set(token, now + OWNER_TOKEN_TTL_MS);
+    return token;
+  };
+
+  const extractBearerToken = (req: Request): string | null => {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader !== 'string') return null;
+    const m = /^Bearer\s+([a-f0-9]{32,128})$/i.exec(authHeader.trim());
+    return m ? m[1] : null;
+  };
+
+  const isValidOwnerToken = (token: string | null): boolean => {
+    if (!token) return false;
+    const exp = ownerSessions.get(token);
+    if (!exp) return false;
+    if (exp <= Date.now()) {
+      ownerSessions.delete(token);
+      return false;
+    }
+    return true;
+  };
+
+  const checkOwnerRateLimit = (ip: string): { allowed: boolean; retryAfterSec: number } => {
+    const now = Date.now();
+    const rec = ownerLoginAttempts.get(ip);
+    if (!rec || rec.resetAt <= now) {
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    if (rec.count >= OWNER_RATE_MAX_ATTEMPTS) {
+      return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((rec.resetAt - now) / 1000)) };
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  };
+
+  const recordOwnerFailedAttempt = (ip: string): void => {
+    const now = Date.now();
+    const rec = ownerLoginAttempts.get(ip);
+    if (!rec || rec.resetAt <= now) {
+      ownerLoginAttempts.set(ip, { count: 1, resetAt: now + OWNER_RATE_WINDOW_MS });
+      return;
+    }
+    rec.count += 1;
+  };
+
+  const verifyCurrentOwnerPassword = (candidate: string): { ok: boolean; source: 'env' | 'store' | 'unset' } => {
+    const envPw = process.env.OWNER_PASSWORD?.trim();
+    if (envPw) {
+      return { ok: verifyPasswordPlainTimingSafe(candidate, envPw), source: 'env' };
+    }
+    const store = readOwnerAuthStore();
+    if (!store) return { ok: false, source: 'unset' };
+    return { ok: verifyPasswordScrypt(candidate, store), source: 'store' };
+  };
+
+  app.get('/api/owner/status', (_req: Request, res: Response) => {
+    const source = getOwnerPasswordSource();
+    res.json({ configured: source !== 'unset', source });
+  });
+
+  app.post('/api/owner/setup', (req: Request, res: Response) => {
+    const source = getOwnerPasswordSource();
+    if (source !== 'unset') {
+      res.status(409).json({ error: 'تم إعداد باسورد المالك مسبقاً.' });
+      return;
+    }
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (password.length < 4 || password.length > 64) {
+      res.status(400).json({ error: 'يجب أن يكون الباسورد بين 4 و64 حرفاً أو رقماً.' });
+      return;
+    }
+    try {
+      const store = hashPasswordScrypt(password);
+      writeOwnerAuthStore(store);
+      const token = issueOwnerToken();
+      res.json({ ok: true, token });
+    } catch {
+      res.status(500).json({ error: 'تعذّر حفظ باسورد المالك على الخادم.' });
+    }
+  });
+
+  app.post('/api/owner/login', (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const limitCheck = checkOwnerRateLimit(ip);
+    if (!limitCheck.allowed) {
+      res.status(429).json({ error: `تم تجاوز عدد المحاولات. انتظر ${limitCheck.retryAfterSec} ثانية.` });
+      return;
+    }
+    const source = getOwnerPasswordSource();
+    if (source === 'unset') {
+      res.status(409).json({ needsSetup: true, error: 'لم يتم تعيين باسورد المالك بعد.' });
+      return;
+    }
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (!password) {
+      res.status(400).json({ error: 'أدخل باسورد المالك.' });
+      return;
+    }
+    const check = verifyCurrentOwnerPassword(password);
+    if (!check.ok) {
+      recordOwnerFailedAttempt(ip);
+      res.status(401).json({ error: 'باسورد المالك غير صحيح.' });
+      return;
+    }
+    ownerLoginAttempts.delete(ip);
+    const token = issueOwnerToken();
+    res.json({ ok: true, token, source: check.source });
+  });
+
+  app.post('/api/owner/change-password', (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    if (!isValidOwnerToken(token)) {
+      res.status(401).json({ error: 'انتهت جلسة المالك. سجّل الدخول بالباسورد أولاً.' });
+      return;
+    }
+    const source = getOwnerPasswordSource();
+    if (source === 'env') {
+      res.status(409).json({
+        error: 'الباسورد مضبوط حالياً من إعدادات البيئة (OWNER_PASSWORD). غيّره من لوحة الأسرار في الإعدادات.',
+      });
+      return;
+    }
+    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+    if (!currentPassword || !newPassword) {
+      res.status(400).json({ error: 'أدخل الباسورد الحالي والجديد.' });
+      return;
+    }
+    if (newPassword.length < 4 || newPassword.length > 64) {
+      res.status(400).json({ error: 'يجب أن يكون الباسورد الجديد بين 4 و64 حرفاً أو رقماً.' });
+      return;
+    }
+    const check = verifyCurrentOwnerPassword(currentPassword);
+    if (!check.ok) {
+      res.status(401).json({ error: 'الباسورد الحالي غير صحيح.' });
+      return;
+    }
+    try {
+      const store = hashPasswordScrypt(newPassword);
+      writeOwnerAuthStore(store);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'تعذّر تحديث باسورد المالك.' });
+    }
+  });
+
+  app.post('/api/owner/logout', (req: Request, res: Response) => {
+    const token = extractBearerToken(req);
+    if (token) ownerSessions.delete(token);
+    res.json({ ok: true });
   });
 
   /**

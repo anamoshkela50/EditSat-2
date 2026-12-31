@@ -32,6 +32,7 @@ import {
 import { auth, db, isOwnerEmail } from '../lib/firebase';
 import { BUILTIN_ENCRYPTION_GUIDES } from '../lib/encyclopediaData';
 import { computeCountdown } from '../lib/channelOps';
+import { matchesCodeSearch } from '../lib/deviceAuth';
 import {
   deleteRemoteEncryptionGuide,
   loadRemoteEncryptionGuides,
@@ -95,7 +96,7 @@ export const CodesEncryptionView: React.FC<CodesEncryptionViewProps> = ({
         isOwner &&
         Boolean(currentUser && currentUser.emailVerified && isOwnerEmail(currentUser.email));
       if (canListAll) {
-        const snap = await getDocs(query(collection(db, 'accessCodes'), limit(100)));
+        const snap = await getDocs(query(collection(db, 'accessCodes'), limit(500)));
         const list: AccessCodeRecord[] = snap.docs.map((d) => {
           const data = d.data();
           return {
@@ -106,6 +107,10 @@ export const CodesEncryptionView: React.FC<CodesEncryptionViewProps> = ({
             active: Boolean(data.active),
             expiresAt: data.expiresAt?.toDate ? data.expiresAt.toDate().toISOString() : null,
             deviceId: String(data.deviceId || ''),
+            deviceFingerprint: String(data.deviceFingerprint || ''),
+            deviceLabel: String(data.deviceLabel || ''),
+            passkeyCredId: String(data.passkeyCredId || ''),
+            passkeyLabel: String(data.passkeyLabel || ''),
             boundIp: String(data.boundIp || ''),
             lastIp: String(data.lastIp || ''),
             receiverType: String(data.receiverType || 'الكل'),
@@ -131,6 +136,10 @@ export const CodesEncryptionView: React.FC<CodesEncryptionViewProps> = ({
               active: Boolean(data.active),
               expiresAt: data.expiresAt?.toDate ? data.expiresAt.toDate().toISOString() : null,
               deviceId: String(data.deviceId || ''),
+              deviceFingerprint: String(data.deviceFingerprint || ''),
+              deviceLabel: String(data.deviceLabel || ''),
+              passkeyCredId: String(data.passkeyCredId || ''),
+              passkeyLabel: String(data.passkeyLabel || ''),
               receiverType: String(data.receiverType || 'الكل'),
               durationDays: typeof data.durationDays === 'number' ? data.durationDays : null,
               renewCount: typeof data.renewCount === 'number' ? data.renewCount : 0,
@@ -211,18 +220,9 @@ export const CodesEncryptionView: React.FC<CodesEncryptionViewProps> = ({
       if (codeStatusFilter === 'active' && (!rec.active || cd.status === 'expired')) return false;
       if (codeStatusFilter === 'expiring_soon' && cd.status !== 'expiring_soon') return false;
       if (codeStatusFilter === 'expired' && cd.status !== 'expired') return false;
-      if (codeStatusFilter === 'bound' && !rec.deviceId) return false;
-      if (codeStatusFilter === 'unused' && rec.deviceId) return false;
-      if (codeSearch.trim()) {
-        const q = codeSearch.trim().toLowerCase();
-        return (
-          rec.label.toLowerCase().includes(q) ||
-          (rec.plainCode || '').toLowerCase().includes(q) ||
-          rec.mask.toLowerCase().includes(q) ||
-          (rec.receiverType || '').toLowerCase().includes(q)
-        );
-      }
-      return true;
+      if (codeStatusFilter === 'bound' && !rec.deviceId && !rec.deviceFingerprint) return false;
+      if (codeStatusFilter === 'unused' && (rec.deviceId || rec.deviceFingerprint)) return false;
+      return matchesCodeSearch(rec, codeSearch);
     });
   }, [codes, receiverGroup, codeStatusFilter, codeSearch, tick]);
 
@@ -316,7 +316,7 @@ export const CodesEncryptionView: React.FC<CodesEncryptionViewProps> = ({
                     type="text"
                     value={codeSearch}
                     onChange={(e) => setCodeSearch(e.target.value)}
-                    placeholder="ابحث بالاسم أو القناع أو نوع الريسيفر..."
+                    placeholder="ابحث بأي رقم أو حرف من الكود أو الاسم أو نوع الريسيفر..."
                     className="w-full pr-10 pl-3 py-2.5 min-h-[44px] rounded-xl border border-[var(--sat-line)] bg-[var(--sat-surface-2)] text-sm"
                   />
                 </div>
@@ -386,7 +386,7 @@ export const CodesEncryptionView: React.FC<CodesEncryptionViewProps> = ({
                   ? 'موقوف'
                   : cd.status === 'expired'
                   ? 'منتهي'
-                  : !rec.deviceId && !rec.lastUsedAt
+                  : !rec.deviceId && !rec.deviceFingerprint && !rec.lastUsedAt
                   ? 'غير مستخدم بعد'
                   : minsSinceUse <= 20
                   ? 'المستخدم نشط الآن'
@@ -394,13 +394,15 @@ export const CodesEncryptionView: React.FC<CodesEncryptionViewProps> = ({
                   ? 'نشط اليوم'
                   : rec.lastUsedAt
                   ? `غير نشط منذ ${Math.floor(minsSinceUse / 1440)} يوم`
-                  : 'مربوط بجهاز';
+                  : rec.deviceLabel
+                  ? `مربوط: ${rec.deviceLabel}`
+                  : 'مربوط بهاتف';
                 const activityDot =
                   !rec.active || cd.status === 'expired'
                     ? 'bg-red-500'
                     : minsSinceUse <= 1440
                     ? 'bg-emerald-500'
-                    : rec.deviceId
+                    : rec.deviceId || rec.deviceFingerprint
                     ? 'bg-amber-500'
                     : 'bg-slate-400';
 

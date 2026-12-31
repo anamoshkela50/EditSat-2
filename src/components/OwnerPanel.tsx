@@ -18,9 +18,13 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  Fingerprint,
   KeyRound,
   Layout,
   Loader2,
+  Lock,
   Palette,
   Plus,
   RefreshCw,
@@ -28,6 +32,7 @@ import {
   Save,
   Search,
   Settings,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Upload,
@@ -46,6 +51,7 @@ import {
   triggerDownload,
 } from '../lib/utils';
 import { computeCountdown } from '../lib/channelOps';
+import { matchesCodeSearch, normalizeSearchDigits } from '../lib/deviceAuth';
 import {
   DEFAULT_APP_CONFIG,
   RECEIVER_CODE_GROUPS,
@@ -58,6 +64,10 @@ import {
 interface OwnerPanelProps {
   config: AppConfig;
   ownerUid: string;
+  ownerToken?: string | null;
+  hasFirebaseOwnerAuth?: boolean;
+  onConnectOwnerGoogle?: () => Promise<void>;
+  onOwnerTokenIssued?: (token: string) => void;
   onSaveConfig: (next: AppConfig) => Promise<void>;
   onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
@@ -114,12 +124,26 @@ const THEME_PRESETS = [
 export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   config,
   ownerUid,
+  ownerToken = null,
+  hasFirebaseOwnerAuth = true,
+  onConnectOwnerGoogle,
+  onOwnerTokenIssued,
   onSaveConfig,
   onToast,
 }) => {
-  const [subTab, setSubTab] = useState<OwnerSubTab>('codes');
+  const [subTab, setSubTab] = useState<OwnerSubTab>('identity');
   const [draft, setDraft] = useState<AppConfig>(config);
   const [saving, setSaving] = useState(false);
+
+  // Owner password management state
+  const [pwSource, setPwSource] = useState<'loading' | 'env' | 'store' | 'unset'>('loading');
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [showPw, setShowPw] = useState(false);
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwMessage, setPwMessage] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
 
   // Access codes state
   const [codes, setCodes] = useState<AccessCodeRecord[]>([]);
@@ -159,7 +183,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     }
     setLoadingCodes(true);
     try {
-      const q = query(collection(db, 'accessCodes'), limit(100));
+      const q = query(collection(db, 'accessCodes'), limit(500));
       const snap = await getDocs(q);
       const list: AccessCodeRecord[] = [];
       snap.forEach((d) => {
@@ -171,6 +195,10 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
           active: boolean;
           expiresAt?: Timestamp | null;
           deviceId: string;
+          deviceFingerprint?: string;
+          deviceLabel?: string;
+          passkeyCredId?: string;
+          passkeyLabel?: string;
           boundIp?: string;
           lastIp?: string;
           receiverType?: string;
@@ -190,6 +218,10 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
           active: data.active,
           expiresAt: data.expiresAt ? data.expiresAt.toDate().toISOString() : null,
           deviceId: data.deviceId || '',
+          deviceFingerprint: data.deviceFingerprint || '',
+          deviceLabel: data.deviceLabel || '',
+          passkeyCredId: data.passkeyCredId || '',
+          passkeyLabel: data.passkeyLabel || '',
           boundIp: data.boundIp || '',
           lastIp: data.lastIp || '',
           receiverType: data.receiverType || 'الكل',
@@ -212,10 +244,137 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!hasFirebaseOwnerAuth) {
+      setCodes([]);
+      return;
+    }
     loadCodes().catch(() => {
       onToast('تعذّر تحميل قائمة الأكواد.', 'error');
     });
-  }, [loadCodes, onToast]);
+  }, [hasFirebaseOwnerAuth, loadCodes, onToast]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/owner/status')
+      .then((r) => r.json())
+      .then((data: { source?: 'env' | 'store' | 'unset' }) => {
+        if (!cancelled) setPwSource(data?.source || 'store');
+      })
+      .catch(() => {
+        if (!cancelled) setPwSource('store');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handlePasswordAction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwMessage(null);
+    if (pwSource === 'unset') {
+      const p = newPw.trim();
+      if (p.length < 4 || p.length > 64) {
+        setPwMessage({ type: 'error', text: 'يجب أن يكون الباسورد بين 4 و64 حرفاً أو رقماً.' });
+        return;
+      }
+      if (p !== confirmPw.trim()) {
+        setPwMessage({ type: 'error', text: 'كلمتا المرور غير متطابقتين.' });
+        return;
+      }
+      setPwSaving(true);
+      try {
+        const resp = await fetch('/api/owner/setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: p }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as { token?: string; error?: string };
+        if (!resp.ok || !data.token) {
+          setPwMessage({ type: 'error', text: data.error || 'تعذّر حفظ الباسورد.' });
+          return;
+        }
+        onOwnerTokenIssued?.(data.token);
+        setPwSource('store');
+        setNewPw('');
+        setConfirmPw('');
+        setPwMessage({ type: 'success', text: 'تم تعيين باسورد المالك بنجاح.' });
+      } catch {
+        setPwMessage({ type: 'error', text: 'تعذّر الاتصال بالخادم.' });
+      } finally {
+        setPwSaving(false);
+      }
+      return;
+    }
+
+    if (!ownerToken) {
+      const cur = currentPw.trim();
+      if (!cur) {
+        setPwMessage({ type: 'error', text: 'أدخل الباسورد الحالي لفتح التعديل.' });
+        return;
+      }
+      setPwSaving(true);
+      try {
+        const resp = await fetch('/api/owner/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: cur }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as { token?: string; error?: string };
+        if (!resp.ok || !data.token) {
+          setPwMessage({ type: 'error', text: data.error || 'الباسورد غير صحيح.' });
+          return;
+        }
+        onOwnerTokenIssued?.(data.token);
+        setCurrentPw('');
+        setPwMessage({ type: 'success', text: 'تم التحقق. يمكنك الآن تغيير الباسورد.' });
+      } catch {
+        setPwMessage({ type: 'error', text: 'تعذّر الاتصال بالخادم.' });
+      } finally {
+        setPwSaving(false);
+      }
+      return;
+    }
+
+    const cur = currentPw.trim();
+    const nxt = newPw.trim();
+    if (!cur || !nxt) {
+      setPwMessage({ type: 'error', text: 'أدخل الباسورد الحالي والجديد.' });
+      return;
+    }
+    if (nxt.length < 4 || nxt.length > 64) {
+      setPwMessage({ type: 'error', text: 'يجب أن يكون الباسورد الجديد بين 4 و64 حرفاً أو رقماً.' });
+      return;
+    }
+    if (nxt !== confirmPw.trim()) {
+      setPwMessage({ type: 'error', text: 'تأكيد الباسورد الجديد غير مطابق.' });
+      return;
+    }
+    setPwSaving(true);
+    try {
+      const resp = await fetch('/api/owner/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify({ currentPassword: cur, newPassword: nxt }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!resp.ok || !data.ok) {
+        setPwMessage({ type: 'error', text: data.error || 'تعذّر تغيير الباسورد.' });
+        return;
+      }
+      setCurrentPw('');
+      setNewPw('');
+      setConfirmPw('');
+      setPwMessage({ type: 'success', text: 'تم تحديث باسورد المالك بنجاح.' });
+      onToast('تم تغيير باسورد المالك.', 'success');
+    } catch {
+      setPwMessage({ type: 'error', text: 'تعذّر الاتصال بالخادم.' });
+    } finally {
+      setPwSaving(false);
+    }
+  };
 
   const handleGenerateCodes = async () => {
     const count = Math.max(1, Math.min(50, Math.floor(genCount) || 1));
@@ -240,6 +399,10 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
           active: true,
           expiresAt,
           deviceId: '',
+          deviceFingerprint: '',
+          deviceLabel: '',
+          passkeyCredId: '',
+          passkeyLabel: '',
           boundIp: '',
           lastIp: '',
           receiverType: genReceiverType,
@@ -283,13 +446,29 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     try {
       await updateDoc(doc(db, 'accessCodes', rec.codeHash), {
         deviceId: '',
+        deviceFingerprint: '',
+        deviceLabel: '',
+        passkeyCredId: '',
+        passkeyLabel: '',
         boundIp: '',
         updatedAt: serverTimestamp(),
       });
       setCodes((prev) =>
-        prev.map((c) => (c.codeHash === rec.codeHash ? { ...c, deviceId: '', boundIp: '' } : c))
+        prev.map((c) =>
+          c.codeHash === rec.codeHash
+            ? {
+                ...c,
+                deviceId: '',
+                deviceFingerprint: '',
+                deviceLabel: '',
+                passkeyCredId: '',
+                passkeyLabel: '',
+                boundIp: '',
+              }
+            : c
+        )
       );
-      onToast('تم فك الارتباط.', 'success');
+      onToast('تم فك ربط الهاتف والبصمة.', 'success');
     } catch {
       onToast('تعذّر فك الارتباط.', 'error');
     }
@@ -373,7 +552,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const getActivityInfo = (rec: AccessCodeRecord, isExpired: boolean) => {
     if (!rec.active) return { label: 'موقوف', cls: 'text-red-600 dark:text-red-400', dot: 'bg-red-500' };
     if (isExpired) return { label: 'منتهي الصلاحية', cls: 'text-red-600 dark:text-red-400', dot: 'bg-red-500' };
-    if (!rec.deviceId && !rec.lastUsedAt) {
+    if (!rec.deviceId && !rec.deviceFingerprint && !rec.lastUsedAt) {
       return { label: 'غير مستخدم بعد', cls: 'text-[var(--sat-text-muted)]', dot: 'bg-slate-400' };
     }
     if (rec.lastUsedAt) {
@@ -412,6 +591,10 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleSaveAll = async () => {
+    if (!hasFirebaseOwnerAuth) {
+      onToast('اربط حساب Google أولاً لحفظ ونشر الإعدادات.', 'error');
+      return;
+    }
     setSaving(true);
     try {
       const cleanedLinks: CustomLinkItem[] = draft.customLinks
@@ -455,26 +638,36 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const tgPreview = normalizeTelegramUrl(draft.telegramLink);
 
   const filteredCodes = useMemo(() => {
-    const rawQ = codeSearch.trim().toLowerCase();
-    const compactQ = rawQ.replace(/[\s\-_]/g, '');
     const now = Date.now();
     return codes.filter((rec) => {
       const isExpired = Boolean(rec.expiresAt && new Date(rec.expiresAt).getTime() <= now);
       if (codeStatusFilter === 'active' && (!rec.active || isExpired)) return false;
       if (codeStatusFilter === 'disabled' && rec.active) return false;
       if (codeStatusFilter === 'expired' && !isExpired) return false;
-      if (codeStatusFilter === 'bound' && !rec.deviceId && !rec.boundIp) return false;
-      if (codeStatusFilter === 'unused' && (rec.deviceId || rec.lastUsedAt)) return false;
+      if (codeStatusFilter === 'bound' && !rec.deviceId && !rec.deviceFingerprint && !rec.boundIp) return false;
+      if (codeStatusFilter === 'unused' && (rec.deviceId || rec.deviceFingerprint || rec.lastUsedAt)) return false;
 
-      if (!rawQ) return true;
-      const plain = (rec.plainCode || '').toLowerCase();
-      const hay = `${plain} ${rec.mask || ''} ${rec.label || ''} ${rec.receiverType || ''} ${rec.boundIp || ''} ${rec.deviceId || ''}`.toLowerCase();
-      if (hay.includes(rawQ)) return true;
-      if (compactQ && plain.replace(/[\s\-_]/g, '').includes(compactQ)) return true;
-      if (compactQ && (rec.mask || '').toLowerCase().replace(/[\s\-_*]/g, '').includes(compactQ)) return true;
-      return false;
+      return matchesCodeSearch(rec, codeSearch);
     });
   }, [codes, codeSearch, codeStatusFilter]);
+
+  const renderHighlightedCode = (value: string, rawQuery: string) => {
+    const q = normalizeSearchDigits(rawQuery).trim().replace(/[\s\-_•*]/g, '');
+    if (!q) return value;
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(${escaped})`, 'gi');
+    const parts = value.split(regex);
+    if (parts.length === 1) return value;
+    return parts.map((part, idx) =>
+      part.toLowerCase() === q.toLowerCase() ? (
+        <mark key={idx} className="bg-amber-300/80 dark:bg-amber-500/40 text-inherit rounded px-0.5">
+          {part}
+        </mark>
+      ) : (
+        <React.Fragment key={idx}>{part}</React.Fragment>
+      )
+    );
+  };
 
   const toggleSelectCode = (hash: string) => {
     setSelectedCodeHashes((prev) => {
@@ -521,7 +714,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
 
   const subTabs: Array<{ id: OwnerSubTab; label: string; icon: React.ReactNode }> = [
     { id: 'codes', label: 'أكواد الدخول', icon: <KeyRound className="w-4 h-4" /> },
-    { id: 'identity', label: 'الهوية والنصوص', icon: <Settings className="w-4 h-4" /> },
+    { id: 'identity', label: 'الإعدادات والباسورد', icon: <Settings className="w-4 h-4" /> },
     { id: 'theme', label: 'الألوان', icon: <Palette className="w-4 h-4" /> },
     { id: 'layout', label: 'التخطيط والأقسام', icon: <Layout className="w-4 h-4" /> },
     { id: 'links', label: 'التواصل والروابط', icon: <ExternalLink className="w-4 h-4" /> },
@@ -562,6 +755,32 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Optional compact Google sync action when unlocked by password only */}
+      {!hasFirebaseOwnerAuth && onConnectOwnerGoogle && (
+        <div className="sat-card rounded-2xl p-3.5 border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>لإدارة الأكواد وحفظ الإعدادات:</span>
+          </div>
+          <button
+            type="button"
+            disabled={connectingGoogle}
+            onClick={async () => {
+              setConnectingGoogle(true);
+              try {
+                await onConnectOwnerGoogle();
+              } finally {
+                setConnectingGoogle(false);
+              }
+            }}
+            className="min-h-[38px] px-4 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+          >
+            {connectingGoogle ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+            <span>ربط حساب Google للمزامنة</span>
+          </button>
+        </div>
+      )}
 
       {/* Sub Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -715,7 +934,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                     type="text"
                     value={codeSearch}
                     onChange={(e) => setCodeSearch(e.target.value)}
-                    placeholder="ابحث بكود المستخدم أو الاسم أو الـ IP أو نوع الريسيفر..."
+                    placeholder="ابحث بأي رقم أو حرف من الكود أو الاسم أو نوع الهاتف..."
                     className="w-full min-h-[42px] pr-9 pl-9 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]/25 focus:border-[var(--sat-primary)]"
                   />
                   {codeSearch && (
@@ -849,7 +1068,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      selectCodesByPredicate((r) => Boolean(r.deviceId || r.lastUsedAt || r.boundIp), 'مستخدمة')
+                      selectCodesByPredicate((r) => Boolean(r.deviceId || r.deviceFingerprint || r.lastUsedAt || r.boundIp), 'مستخدمة')
                     }
                     className="min-h-[30px] px-2.5 rounded-lg sat-card border border-[var(--sat-border)] text-[11px] font-bold hover:border-[var(--sat-primary)] cursor-pointer whitespace-nowrap"
                   >
@@ -954,7 +1173,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
                               <span dir="ltr" className="font-mono-data select-all text-[var(--sat-primary)]">
-                                {rec.plainCode || rec.mask}
+                                {renderHighlightedCode(rec.plainCode || rec.mask, codeSearch)}
                               </span>
                             {rec.plainCode && (
                               <button
@@ -982,7 +1201,22 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                           <div className="text-xs text-[var(--sat-text-muted)] mt-0.5 flex flex-wrap items-center gap-2 tabular-nums">
                             <span className="font-semibold text-[var(--sat-text)]">{rec.active ? cd.label : 'موقوف'}</span>
                             <span>·</span>
-                            <span>{rec.boundIp ? `IP: ${rec.boundIp}` : rec.deviceId ? 'مربوط بجهاز' : 'متاح'}</span>
+                            <span>
+                              {rec.deviceLabel
+                                ? `مربوط: ${rec.deviceLabel}`
+                                : rec.deviceFingerprint || rec.deviceId
+                                ? 'مربوط بهاتف'
+                                : 'متاح'}
+                            </span>
+                            {rec.passkeyCredId && (
+                              <>
+                                <span>·</span>
+                                <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-semibold">
+                                  <Fingerprint className="w-3 h-3" />
+                                  بصمة مفعّلة
+                                </span>
+                              </>
+                            )}
                             {rec.expiresAt && (
                               <>
                                 <span>·</span>
@@ -1005,11 +1239,11 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                         </div>
                         </div>
                         <div className="flex items-center gap-1.5">
-                          {(rec.deviceId || rec.boundIp) && (
+                          {(rec.deviceId || rec.deviceFingerprint || rec.boundIp || rec.passkeyCredId) && (
                             <button
                               type="button"
                               onClick={() => handleResetDevice(rec)}
-                              title="فك ربط الجهاز والـ IP"
+                              title="فك ربط الهاتف والبصمة"
                               className="min-h-[36px] px-2.5 rounded-lg sat-card text-xs font-bold inline-flex items-center gap-1 hover:border-[var(--sat-primary)] cursor-pointer"
                             >
                               <Smartphone className="w-3.5 h-3.5" />
@@ -1090,9 +1324,101 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         </div>
       )}
 
-      {/* IDENTITY & TEXTS TAB */}
+      {/* IDENTITY, OPTIONS & OWNER PASSWORD TAB */}
       {subTab === 'identity' && (
-        <div className="sat-card rounded-2xl p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="space-y-4">
+          {/* Owner Password Card */}
+          <form onSubmit={handlePasswordAction} className="sat-card rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 sat-text-primary" />
+                <h3 className="text-sm font-extrabold">باسورد المالك</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPw((v) => !v)}
+                className="text-xs font-bold text-[var(--sat-text-muted)] inline-flex items-center gap-1 cursor-pointer"
+              >
+                {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                <span>{showPw ? 'إخفاء' : 'إظهار'}</span>
+              </button>
+            </div>
+
+            {pwSource === 'loading' ? (
+              <div className="py-3 flex justify-center">
+                <Loader2 className="w-5 h-5 animate-spin sat-text-primary" />
+              </div>
+            ) : pwSource === 'env' ? (
+              <p className="text-xs font-semibold text-[var(--sat-text-muted)]">
+                الباسورد مضبوط من إعدادات البيئة (OWNER_PASSWORD). غيّره من لوحة الأسرار.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {pwSource !== 'unset' && (
+                  <input
+                    type={showPw ? 'text' : 'password'}
+                    dir="ltr"
+                    value={currentPw}
+                    onChange={(e) => setCurrentPw(e.target.value)}
+                    placeholder="الباسورد الحالي"
+                    autoComplete="current-password"
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm"
+                  />
+                )}
+                {(pwSource === 'unset' || ownerToken) && (
+                  <>
+                    <input
+                      type={showPw ? 'text' : 'password'}
+                      dir="ltr"
+                      value={newPw}
+                      onChange={(e) => setNewPw(e.target.value)}
+                      placeholder="الباسورد الجديد"
+                      autoComplete="new-password"
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm"
+                    />
+                    <input
+                      type={showPw ? 'text' : 'password'}
+                      dir="ltr"
+                      value={confirmPw}
+                      onChange={(e) => setConfirmPw(e.target.value)}
+                      placeholder="تأكيد الباسورد الجديد"
+                      autoComplete="new-password"
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm"
+                    />
+                  </>
+                )}
+                <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2">
+                  {pwMessage ? (
+                    <span
+                      className={`text-xs font-bold ${
+                        pwMessage.type === 'error' ? 'sat-text-danger' : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {pwMessage.text}
+                    </span>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="submit"
+                    disabled={pwSaving}
+                    className="min-h-[40px] px-5 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                  >
+                    {pwSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>
+                      {pwSource === 'unset'
+                        ? 'حفظ الباسورد'
+                        : !ownerToken
+                        ? 'تحقق وفتح التعديل'
+                        : 'تغيير الباسورد'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
+
+          <div className="sat-card rounded-2xl p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-bold mb-1">اسم التطبيق</label>
             <input
@@ -1199,6 +1525,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
               className="w-full px-3 py-2 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm"
             />
           </div>
+        </div>
         </div>
       )}
 

@@ -1,9 +1,17 @@
-import { signInWithPopup, signOut } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, Timestamp, updateDoc } from 'firebase/firestore';
-import { KeyRound, Loader2, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { Eye, EyeOff, Fingerprint, KeyRound, Loader2, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
-import { auth, db, googleProvider, isOwnerEmail } from '../lib/firebase';
-import { getOrCreateDeviceId, normalizeAccessCode, sha256Hex } from '../lib/utils';
+import {
+  authenticateWithPhoneBiometric,
+  computePhoneIdentity,
+  isBiometricSupported,
+  loadLocalPasskeyMeta,
+  registerPhoneBiometric,
+  restoreLocalPasskeyMeta,
+  type LocalPasskeyMeta,
+} from '../lib/deviceAuth';
+import { db } from '../lib/firebase';
+import { maskAccessCode, normalizeAccessCode, sha256Hex } from '../lib/utils';
 import type { AppConfig, AuthSession } from '../types';
 import { ContactFooter } from './ContactFooter';
 
@@ -11,7 +19,20 @@ interface LoginScreenProps {
   config: AppConfig;
   isDark: boolean;
   onToggleTheme: () => void;
-  onAuthenticated: (session: AuthSession) => void;
+  onAuthenticated: (session: AuthSession, ownerToken?: string) => void;
+}
+
+interface FirestoreCodeDoc {
+  active?: boolean;
+  expiresAt?: Timestamp | null;
+  deviceId?: string;
+  deviceFingerprint?: string;
+  deviceLabel?: string;
+  passkeyCredId?: string;
+  label?: string;
+  mask?: string;
+  durationDays?: number | null;
+  receiverType?: string;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
@@ -22,8 +43,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 }) => {
   const [codeInput, setCodeInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [ownerLoading, setOwnerLoading] = useState(false);
+  const [bioLoading, setBioLoading] = useState(false);
   const [error, setError] = useState('');
+  const [bioSupported, setBioSupported] = useState(false);
+  const [passkeyMeta, setPasskeyMeta] = useState<LocalPasskeyMeta | null>(() => loadLocalPasskeyMeta());
+
+  // Hidden owner password login (3 rapid taps on lock/brand, Ctrl+Shift+O, or ?owner=1)
   const [showOwnerAccess, setShowOwnerAccess] = useState(() => {
     try {
       return new URLSearchParams(window.location.search).get('owner') === '1';
@@ -31,8 +56,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       return false;
     }
   });
+  const [ownerStatus, setOwnerStatus] = useState<'loading' | 'ready' | 'unset'>('loading');
+  const [ownerPassword, setOwnerPassword] = useState('');
+  const [ownerConfirmPassword, setOwnerConfirmPassword] = useState('');
+  const [showOwnerPw, setShowOwnerPw] = useState(false);
+  const [ownerLoading, setOwnerLoading] = useState(false);
 
-  // 3 rapid taps on lock icon or brand name reveals hidden owner button on mobile
   const tapCountRef = useRef(0);
   const tapTimerRef = useRef<number | null>(null);
 
@@ -51,6 +80,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   useEffect(() => {
+    isBiometricSupported().then(setBioSupported).catch(() => setBioSupported(false));
+    restoreLocalPasskeyMeta()
+      .then((m) => {
+        if (m) setPasskeyMeta(m);
+      })
+      .catch(() => {});
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
@@ -65,6 +101,122 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!showOwnerAccess) return;
+    let cancelled = false;
+    setOwnerStatus('loading');
+    fetch('/api/owner/status')
+      .then((r) => r.json())
+      .then((data: { configured?: boolean; source?: string }) => {
+        if (cancelled) return;
+        setOwnerStatus(data?.source === 'unset' || data?.configured === false ? 'unset' : 'ready');
+      })
+      .catch(() => {
+        if (!cancelled) setOwnerStatus('ready');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showOwnerAccess]);
+
+  const verifyAndCompleteCodeLogin = async (
+    codeHash: string,
+    fallbackMask: string,
+    options?: { verifiedPasskeyCredId?: string }
+  ): Promise<boolean> => {
+    const ref = doc(db, 'accessCodes', codeHash);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      setError('كود الدخول غير صحيح أو تم حذفه.');
+      return false;
+    }
+
+    const data = snap.data() as FirestoreCodeDoc;
+
+    if (!data.active) {
+      setError('تم إيقاف هذا الكود من الإدارة.');
+      return false;
+    }
+
+    if (data.expiresAt && data.expiresAt.toMillis() < Date.now()) {
+      setError('انتهت صلاحية الكود.');
+      return false;
+    }
+
+    // Bind strictly to the physical phone (hardware/OS fingerprint across browsers — NO IP check)
+    const phone = await computePhoneIdentity();
+    const storedFp = (data.deviceFingerprint || '').trim();
+    const storedDeviceId = (data.deviceId || '').trim();
+
+    if (storedFp) {
+      if (storedFp !== phone.deviceFingerprint) {
+        setError('هذا الكود مرتبط بهاتف آخر ولا يمكن استخدامه على هذا الجهاز.');
+        return false;
+      }
+    } else if (storedDeviceId && storedDeviceId !== phone.deviceId) {
+      setError('هذا الكود مرتبط بهاتف آخر.');
+      return false;
+    }
+
+    if (options?.verifiedPasskeyCredId && data.passkeyCredId && data.passkeyCredId !== options.verifiedPasskeyCredId) {
+      setError('بصمة الهاتف غير مطابقة لهذا الكود. ادخل بالكود ثم أعد تفعيل البصمة.');
+      return false;
+    }
+
+    const updatePayload: Record<string, unknown> = {
+      deviceId: phone.deviceId,
+      deviceFingerprint: storedFp || phone.deviceFingerprint,
+      deviceLabel: phone.deviceLabel,
+      lastUsedAt: serverTimestamp(),
+    };
+
+    await updateDoc(ref, updatePayload);
+
+    const localMeta = loadLocalPasskeyMeta();
+    let passkeyActive = Boolean(
+      options?.verifiedPasskeyCredId ||
+        (data.passkeyCredId && localMeta?.codeHash === codeHash && localMeta.credId === data.passkeyCredId)
+    );
+
+    // Auto-enroll phone biometric on the user's first login (never block login if canceled/unsupported)
+    if (!options?.verifiedPasskeyCredId && !data.passkeyCredId) {
+      try {
+        const supported = bioSupported || (await isBiometricSupported());
+        if (supported) {
+          const bioRes = await registerPhoneBiometric({
+            codeHash,
+            userLabel: data.label || 'مستخدم',
+            appName: config.appName || 'EditSat',
+          });
+          if (bioRes.ok) {
+            await updateDoc(ref, {
+              passkeyCredId: bioRes.meta.credId,
+              passkeyLabel: bioRes.meta.label,
+              lastUsedAt: serverTimestamp(),
+            });
+            setPasskeyMeta(bioRes.meta);
+            passkeyActive = true;
+          }
+        }
+      } catch {
+        // Proceed into app even if user cancels or browser blocks WebAuthn
+      }
+    }
+
+    onAuthenticated({
+      mode: 'code',
+      label: data.label || 'مستخدم',
+      codeHash,
+      mask: data.mask || fallbackMask,
+      expiresAt: data.expiresAt ? data.expiresAt.toDate().toISOString() : null,
+      durationDays: typeof data.durationDays === 'number' ? data.durationDays : null,
+      receiverType: data.receiverType || 'الكل',
+      deviceLabel: phone.deviceLabel,
+      passkeyEnabled: passkeyActive,
+    });
+    return true;
+  };
+
   const handleCodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -77,106 +229,87 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setLoading(true);
     try {
       const codeHash = await sha256Hex(normalized);
-      const ref = doc(db, 'accessCodes', codeHash);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        setError('كود الدخول غير صحيح أو تم حذفه.');
-        setLoading(false);
-        return;
-      }
-
-      const data = snap.data() as {
-        active?: boolean;
-        expiresAt?: Timestamp | null;
-        deviceId?: string;
-        boundIp?: string;
-        label?: string;
-      };
-
-      if (!data.active) {
-        setError('الكود موقوف.');
-        setLoading(false);
-        return;
-      }
-
-      if (data.expiresAt && data.expiresAt.toMillis() < Date.now()) {
-        setError('انتهت صلاحية الكود.');
-        setLoading(false);
-        return;
-      }
-
-      let clientIp = '';
-      try {
-        const ipRes = await fetch('/api/client-ip');
-        if (ipRes.ok) {
-          const ipJson = (await ipRes.json()) as { ip?: string };
-          clientIp = String(ipJson.ip || '').trim().slice(0, 64);
-        }
-      } catch {
-        // continue with deviceId binding
-      }
-
-      const deviceId = getOrCreateDeviceId();
-      if (data.deviceId && data.deviceId !== deviceId) {
-        setError('الكود مستخدم على جهاز آخر.');
-        setLoading(false);
-        return;
-      }
-
-      if (clientIp && data.boundIp && data.boundIp !== clientIp) {
-        setError('الكود مرتبط بـ IP مختلف.');
-        setLoading(false);
-        return;
-      }
-
-      const updatePayload: Record<string, unknown> = {
-        deviceId,
-        lastUsedAt: serverTimestamp(),
-      };
-      if (clientIp) {
-        updatePayload.lastIp = clientIp;
-        if (!data.boundIp) {
-          updatePayload.boundIp = clientIp;
-        }
-      }
-
-      await updateDoc(ref, updatePayload);
-
-      onAuthenticated({
-        mode: 'code',
-        label: data.label || 'مستخدم',
-        codeHash,
-      });
+      await verifyAndCompleteCodeLogin(codeHash, maskAccessCode(normalized));
     } catch {
-      setError('تعذّر التحقق الآن.');
+      setError('تعذّر التحقق الآن. تأكد من اتصالك بالإنترنت ثم حاول مجدداً.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleOwnerLogin = async () => {
+  const handleBiometricLogin = async () => {
+    if (!passkeyMeta) return;
     setError('');
-    setOwnerLoading(true);
+    setBioLoading(true);
     try {
-      const res = await signInWithPopup(auth, googleProvider);
-      if (!res.user.emailVerified || !isOwnerEmail(res.user.email)) {
-        await signOut(auth);
-        setError('هذا الحساب غير مصرح له بالدخول كمالك.');
+      const authRes = await authenticateWithPhoneBiometric(passkeyMeta);
+      if (!authRes.ok) {
+        setError(authRes.error);
         return;
       }
-      onAuthenticated({
-        mode: 'owner',
-        label: 'المالك',
-        ownerEmail: res.user.email || '',
-        ownerUid: res.user.uid,
+      await verifyAndCompleteCodeLogin(passkeyMeta.codeHash, '••••', {
+        verifiedPasskeyCredId: authRes.credId,
       });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (/popup-blocked|popup-closed/i.test(msg)) {
-        setError('حجب المتصفح نافذة تسجيل الدخول. اسمح بالنوافذ المنبثقة ثم حاول مجدداً.');
-      } else {
-        setError('تعذّر تسجيل الدخول بحساب Google. حاول مرة أخرى.');
+    } catch {
+      setError('تعذّر التحقق بالبصمة الآن. حاول الدخول بالكود.');
+    } finally {
+      setBioLoading(false);
+    }
+  };
+
+  const handleOwnerPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const pw = ownerPassword.trim();
+    if (!pw) {
+      setError('أدخل باسورد المالك.');
+      return;
+    }
+    if (ownerStatus === 'unset') {
+      if (pw.length < 4 || pw.length > 64) {
+        setError('يجب أن يكون الباسورد بين 4 و64 حرفاً أو رقماً.');
+        return;
       }
+      if (pw !== ownerConfirmPassword.trim()) {
+        setError('كلمتا المرور غير متطابقتين.');
+        return;
+      }
+    }
+
+    setOwnerLoading(true);
+    try {
+      const endpoint = ownerStatus === 'unset' ? '/api/owner/setup' : '/api/owner/login';
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pw }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        token?: string;
+        error?: string;
+        needsSetup?: boolean;
+      };
+      if (data.needsSetup) {
+        setOwnerStatus('unset');
+        setError(data.error || 'لم يتم تعيين باسورد المالك بعد.');
+        return;
+      }
+      if (!resp.ok || !data.token) {
+        setError(data.error || 'تعذّر تسجيل دخول المالك.');
+        return;
+      }
+      setOwnerPassword('');
+      setOwnerConfirmPassword('');
+      onAuthenticated(
+        {
+          mode: 'owner',
+          label: 'المالك',
+        },
+        data.token
+      );
+    } catch {
+      setError('تعذّر الاتصال بالخادم. حاول مجدداً.');
     } finally {
       setOwnerLoading(false);
     }
@@ -190,7 +323,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           type="button"
           onClick={onToggleTheme}
           aria-label="تبديل المظهر"
-          className="min-h-[40px] min-w-[40px] rounded-xl sat-card flex items-center justify-center hover:bg-[var(--sat-surface-muted)] transition"
+          className="min-h-[40px] min-w-[40px] rounded-xl sat-card flex items-center justify-center hover:bg-[var(--sat-surface-muted)] transition cursor-pointer"
         >
           {isDark ? <Sun className="w-5 h-5 sat-text-accent" /> : <Moon className="w-5 h-5 sat-text-primary" />}
         </button>
@@ -245,30 +378,90 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
             <button
               type="submit"
-              disabled={loading || !codeInput.trim()}
-              className="w-full min-h-[48px] rounded-xl sat-btn-primary text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-60 active:scale-[0.99]"
+              disabled={loading || bioLoading || ownerLoading || !codeInput.trim()}
+              className="w-full min-h-[48px] rounded-xl sat-btn-primary text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-60 active:scale-[0.99] cursor-pointer"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>دخول</span>
             </button>
           </form>
 
+          {passkeyMeta && bioSupported && (
+            <button
+              type="button"
+              onClick={handleBiometricLogin}
+              disabled={bioLoading || loading || ownerLoading}
+              className="w-full mt-3 min-h-[48px] rounded-xl border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)] sat-text-primary text-sm font-bold flex items-center justify-center gap-2 hover:brightness-95 transition disabled:opacity-60 active:scale-[0.99] cursor-pointer"
+            >
+              {bioLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Fingerprint className="w-5 h-5" />
+              )}
+              <span>الدخول بالبصمة</span>
+            </button>
+          )}
+
           {showOwnerAccess && (
-            <div className="mt-5 pt-5 border-t border-[var(--sat-border)]">
-              <button
-                type="button"
-                onClick={handleOwnerLogin}
-                disabled={ownerLoading}
-                className="w-full min-h-[44px] rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm font-bold flex items-center justify-center gap-2 hover:brightness-95 transition disabled:opacity-60"
-              >
-                {ownerLoading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <ShieldCheck className="w-4 h-4 sat-text-primary" />
-                )}
-                <span>دخول المالك (Google)</span>
-              </button>
-            </div>
+            <form onSubmit={handleOwnerPasswordSubmit} className="mt-5 pt-5 border-t border-[var(--sat-border)] space-y-3">
+              <div className="flex items-center gap-1.5 text-xs font-bold sat-text-primary">
+                <ShieldCheck className="w-4 h-4" />
+                <span>{ownerStatus === 'unset' ? 'إعداد باسورد المالك' : 'دخول المالك'}</span>
+              </div>
+
+              {ownerStatus === 'loading' ? (
+                <div className="min-h-[44px] flex items-center justify-center">
+                  <Loader2 className="w-5 h-5 animate-spin sat-text-primary" />
+                </div>
+              ) : (
+                <>
+                  <div className="relative">
+                    <input
+                      type={showOwnerPw ? 'text' : 'password'}
+                      dir="ltr"
+                      value={ownerPassword}
+                      onChange={(e) => setOwnerPassword(e.target.value)}
+                      placeholder={ownerStatus === 'unset' ? 'اختر باسورد جديد' : 'باسورد المالك'}
+                      autoComplete="current-password"
+                      className="w-full min-h-[44px] pl-10 pr-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowOwnerPw((v) => !v)}
+                      aria-label={showOwnerPw ? 'إخفاء' : 'إظهار'}
+                      className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--sat-text-muted)] cursor-pointer"
+                    >
+                      {showOwnerPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+
+                  {ownerStatus === 'unset' && (
+                    <input
+                      type={showOwnerPw ? 'text' : 'password'}
+                      dir="ltr"
+                      value={ownerConfirmPassword}
+                      onChange={(e) => setOwnerConfirmPassword(e.target.value)}
+                      placeholder="تأكيد الباسورد"
+                      autoComplete="new-password"
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
+                    />
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={ownerLoading || !ownerPassword.trim()}
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm font-bold flex items-center justify-center gap-2 hover:brightness-95 transition disabled:opacity-60 cursor-pointer"
+                  >
+                    {ownerLoading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="w-4 h-4 sat-text-primary" />
+                    )}
+                    <span>{ownerStatus === 'unset' ? 'حفظ والدخول' : 'دخول المالك'}</span>
+                  </button>
+                </>
+              )}
+            </form>
           )}
 
           <ContactFooter

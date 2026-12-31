@@ -47,7 +47,7 @@
     },
     "AccessCode": {
       "title": "AccessCode",
-      "description": "Hashed access code for authorized users with single-device locking and optional expiration.",
+      "description": "Hashed access code for authorized users with cross-browser phone fingerprint locking, WebAuthn biometric login, and optional expiration.",
       "type": "object",
       "properties": {
         "codeHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
@@ -57,6 +57,10 @@
         "active": { "type": "boolean" },
         "expiresAt": { "type": "string", "format": "date-time" },
         "deviceId": { "type": "string", "maxLength": 128 },
+        "deviceFingerprint": { "type": "string", "maxLength": 128 },
+        "deviceLabel": { "type": "string", "maxLength": 120 },
+        "passkeyCredId": { "type": "string", "maxLength": 512 },
+        "passkeyLabel": { "type": "string", "maxLength": 80 },
         "boundIp": { "type": "string", "maxLength": 64 },
         "lastIp": { "type": "string", "maxLength": 64 },
         "receiverType": { "type": "string", "maxLength": 60 },

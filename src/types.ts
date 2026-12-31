@@ -181,6 +181,10 @@ export interface AccessCodeRecord {
   active: boolean;
   expiresAt: string | null;
   deviceId: string;
+  deviceFingerprint?: string;
+  deviceLabel?: string;
+  passkeyCredId?: string;
+  passkeyLabel?: string;
   boundIp?: string;
   lastIp?: string;
   receiverType?: string;
@@ -274,6 +278,12 @@ export interface AuthSession {
   mode: 'owner' | 'code';
   label: string;
   codeHash?: string;
+  mask?: string;
+  expiresAt?: string | null;
+  durationDays?: number | null;
+  receiverType?: string;
+  deviceLabel?: string;
+  passkeyEnabled?: boolean;
   ownerEmail?: string;
   ownerUid?: string;
 }

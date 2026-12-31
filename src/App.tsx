@@ -1,4 +1,4 @@
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -21,6 +21,7 @@ import {
   Cpu,
   Download,
   FileUp,
+  Fingerprint,
   FolderArchive,
   GitMerge,
   Globe2,
@@ -45,6 +46,7 @@ import {
   Send,
   Shield,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Star,
   Sun,
@@ -53,7 +55,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AiSuiteView } from './components/AiSuiteView';
 import { ArabizeView } from './components/ArabizeView';
 import { ChannelCard, ChannelTableRow } from './components/ChannelCard';
@@ -84,7 +86,17 @@ import { SatellitesEncyclopediaView } from './components/SatellitesEncyclopediaV
 import { TransferSatelliteView } from './components/TransferSatelliteView';
 import { UnifiedSortView } from './components/UnifiedSortView';
 import { guessCategory, smartSortChannels } from './lib/arabizeDictionary';
-import { auth, db, isOwnerEmail, testConnection } from './lib/firebase';
+import { computeCountdown } from './lib/channelOps';
+import {
+  clearPersistentSession,
+  computePhoneIdentity,
+  isBiometricSupported,
+  loadLocalPasskeyMeta,
+  registerPhoneBiometric,
+  restorePersistentSession,
+  savePersistentSession,
+} from './lib/deviceAuth';
+import { auth, db, googleProvider, isOwnerEmail, testConnection } from './lib/firebase';
 import {
   exportAsCsv,
   exportAsEnigmaBouquet,
@@ -101,7 +113,6 @@ import {
 } from './lib/receiverParser';
 import {
   ensureDeveloperChannelOnSatellites,
-  getOrCreateDeviceId,
   makeId,
   sanitizeExternalUrl,
 } from './lib/utils';
@@ -181,6 +192,13 @@ export default function App() {
   });
   const [authReady, setAuthReady] = useState(false);
   const [verifiedOwnerUid, setVerifiedOwnerUid] = useState<string | null>(null);
+  // In-memory only (NEVER stored in localStorage/sessionStorage)
+  const [ownerToken, setOwnerToken] = useState<string | null>(null);
+  const ownerTokenRef = useRef<string | null>(null);
+  const [showCodeModal, setShowCodeModal] = useState(false);
+  const [bioSupported, setBioSupported] = useState(false);
+  const [bioEnrolling, setBioEnrolling] = useState(false);
+  const [codeTick, setCodeTick] = useState(0);
 
   // Theme
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -447,7 +465,7 @@ export default function App() {
       } else {
         setVerifiedOwnerUid(null);
         setSession((prev) => {
-          if (prev?.mode === 'owner') {
+          if (prev?.mode === 'owner' && !ownerTokenRef.current) {
             try {
               localStorage.removeItem(LS_SESSION_KEY);
             } catch {
@@ -461,66 +479,93 @@ export default function App() {
       setAuthReady(true);
     });
 
-    // Silently verify saved access-code session against Firestore + caller IP so user stays logged in
+    // Check WebAuthn biometric support & keep live countdown ticking locally (zero extra Firestore reads)
+    isBiometricSupported().then(setBioSupported).catch(() => setBioSupported(false));
+    const countdownTimer = window.setInterval(() => setCodeTick((t) => t + 1), 60_000);
+
+    // Silently verify saved access-code session against Firestore + cross-browser phone fingerprint (NO IP check!)
     const verifySavedCode = async () => {
       try {
-        const raw = localStorage.getItem(LS_SESSION_KEY);
-        if (!raw) return;
-        const saved = JSON.parse(raw) as AuthSession;
-        if (saved.mode !== 'code' || !saved.codeHash) return;
+        const saved = await restorePersistentSession();
+        if (!saved || saved.mode !== 'code' || !saved.codeHash) return;
+        setSession((prev) => prev || saved);
 
         const ref = doc(db, 'accessCodes', saved.codeHash);
         const snap = await getDoc(ref);
         if (!snap.exists()) {
-          localStorage.removeItem(LS_SESSION_KEY);
+          clearPersistentSession();
           setSession(null);
           return;
         }
         const data = snap.data() as {
           active?: boolean;
-          expiresAt?: { toMillis?: () => number } | null;
+          expiresAt?: { toMillis?: () => number; toDate?: () => Date } | null;
           deviceId?: string;
-          boundIp?: string;
+          deviceFingerprint?: string;
+          deviceLabel?: string;
+          passkeyCredId?: string;
+          label?: string;
+          mask?: string;
+          durationDays?: number | null;
+          receiverType?: string;
         };
         if (!data.active || (data.expiresAt?.toMillis && data.expiresAt.toMillis() < Date.now())) {
-          localStorage.removeItem(LS_SESSION_KEY);
+          clearPersistentSession();
           setSession(null);
           return;
         }
-        const deviceId = getOrCreateDeviceId();
-        if (data.deviceId && data.deviceId !== deviceId) {
-          localStorage.removeItem(LS_SESSION_KEY);
-          setSession(null);
-          return;
-        }
-        let clientIp = '';
-        try {
-          const ipRes = await fetch('/api/client-ip');
-          if (ipRes.ok) {
-            const ipJson = (await ipRes.json()) as { ip?: string };
-            clientIp = String(ipJson.ip || '').trim().slice(0, 64);
+        const phone = await computePhoneIdentity();
+        const storedFp = (data.deviceFingerprint || '').trim();
+        const storedDeviceId = (data.deviceId || '').trim();
+
+        if (storedFp) {
+          if (storedFp !== phone.deviceFingerprint) {
+            clearPersistentSession();
+            setSession(null);
+            return;
           }
-        } catch {
-          // keep session if offline
-        }
-        if (clientIp && data.boundIp && data.boundIp !== clientIp) {
-          localStorage.removeItem(LS_SESSION_KEY);
+        } else if (storedDeviceId && storedDeviceId !== phone.deviceId) {
+          clearPersistentSession();
           setSession(null);
           return;
         }
-        const patch: Record<string, unknown> = { deviceId, lastUsedAt: serverTimestamp() };
-        if (clientIp) {
-          patch.lastIp = clientIp;
-          if (!data.boundIp) patch.boundIp = clientIp;
-        }
+
+        const localMeta = loadLocalPasskeyMeta();
+        const refreshedSession: AuthSession = {
+          mode: 'code',
+          label: data.label || saved.label || 'مستخدم',
+          codeHash: saved.codeHash,
+          mask: data.mask || saved.mask || '••••',
+          expiresAt: data.expiresAt?.toDate ? data.expiresAt.toDate().toISOString() : null,
+          durationDays: typeof data.durationDays === 'number' ? data.durationDays : null,
+          receiverType: data.receiverType || saved.receiverType || 'الكل',
+          deviceLabel: phone.deviceLabel || data.deviceLabel || saved.deviceLabel,
+          passkeyEnabled: Boolean(
+            data.passkeyCredId &&
+              localMeta?.codeHash === saved.codeHash &&
+              localMeta.credId === data.passkeyCredId
+          ),
+        };
+        setSession(refreshedSession);
+        savePersistentSession(refreshedSession);
+
+        const patch: Record<string, unknown> = {
+          deviceId: phone.deviceId,
+          deviceFingerprint: storedFp || phone.deviceFingerprint,
+          deviceLabel: phone.deviceLabel,
+          lastUsedAt: serverTimestamp(),
+        };
         updateDoc(ref, patch).catch(() => {});
       } catch {
-        // keep session if offline
+        // Never log out user on transient offline/network errors
       }
     };
     verifySavedCode();
 
-    return () => unsub();
+    return () => {
+      unsub();
+      window.clearInterval(countdownTimer);
+    };
   }, []);
 
   const isOwner =
@@ -528,6 +573,9 @@ export default function App() {
     session?.mode === 'owner' &&
     Boolean(verifiedOwnerUid) &&
     session.ownerUid === verifiedOwnerUid;
+
+  const isOwnerPanelUnlocked =
+    session?.mode === 'owner' && (isOwner || Boolean(ownerToken));
 
   // History-aware workspace updater
   const commitWorkspace = useCallback(
@@ -594,33 +642,108 @@ export default function App() {
     showToast('تم استرجاع النسخة الأصلية للملف بنفس ترتيبها وأسمائها.', 'success');
   }, [originalSnapshot, commitWorkspace, dataset?.fileName, showToast]);
 
-  const handleAuthenticated = useCallback((s: AuthSession) => {
-    if (s.mode === 'owner' && s.ownerUid) {
-      setVerifiedOwnerUid(s.ownerUid);
-    } else {
-      setVerifiedOwnerUid(null);
+  const handleAuthenticated = useCallback((s: AuthSession, token?: string) => {
+    if (s.mode === 'owner') {
+      if (token) {
+        ownerTokenRef.current = token;
+        setOwnerToken(token);
+      }
+      if (s.ownerUid) {
+        setVerifiedOwnerUid(s.ownerUid);
+        savePersistentSession(s);
+      } else {
+        setVerifiedOwnerUid(null);
+      }
+      setSession(s);
+      setActiveTab('owner');
+      return;
     }
+    ownerTokenRef.current = null;
+    setOwnerToken(null);
+    setVerifiedOwnerUid(null);
     setSession(s);
-    try {
-      localStorage.setItem(LS_SESSION_KEY, JSON.stringify(s));
-    } catch {
-      // ignore
-    }
+    savePersistentSession(s);
     setActiveTab('satellites');
   }, []);
 
-  const handleLogout = async () => {
-    if (session?.mode === 'owner') {
-      await signOut(auth).catch(() => {});
+  const handleConnectOwnerGoogle = useCallback(async () => {
+    try {
+      const res = await signInWithPopup(auth, googleProvider);
+      if (!res.user.emailVerified || !isOwnerEmail(res.user.email)) {
+        await signOut(auth);
+        showToast('هذا الحساب غير مصرح له كمزامنة للمالك.', 'error');
+        return;
+      }
+      setVerifiedOwnerUid(res.user.uid);
+      const nextSession: AuthSession = {
+        mode: 'owner',
+        label: 'المالك',
+        ownerEmail: res.user.email || '',
+        ownerUid: res.user.uid,
+      };
+      setSession(nextSession);
+      savePersistentSession(nextSession);
+      showToast('تم ربط حساب Google لمزامنة الأكواد والإعدادات.', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/popup-blocked|popup-closed/i.test(msg)) {
+        showToast('اسمح بالنوافذ المنبثقة ثم حاول مجدداً.', 'error');
+      } else {
+        showToast('تعذّر ربط حساب Google. حاول مرة أخرى.', 'error');
+      }
     }
+  }, [showToast]);
+
+  // Only the Owner can ever log out — regular code users stay permanently bound to their phone
+  const handleLogout = async () => {
+    if (session?.mode !== 'owner') return;
+    const tok = ownerTokenRef.current;
+    ownerTokenRef.current = null;
+    setOwnerToken(null);
+    if (tok) {
+      await fetch('/api/owner/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tok}` },
+      }).catch(() => {});
+    }
+    await signOut(auth).catch(() => {});
     setVerifiedOwnerUid(null);
     setSession(null);
-    try {
-      localStorage.removeItem(LS_SESSION_KEY);
-    } catch {
-      // ignore
-    }
+    clearPersistentSession();
   };
+
+  const handleEnableBiometric = useCallback(async () => {
+    if (!session || session.mode !== 'code' || !session.codeHash) return;
+    setBioEnrolling(true);
+    try {
+      const res = await registerPhoneBiometric({
+        codeHash: session.codeHash,
+        userLabel: session.label || 'مستخدم',
+        appName: config.appName || 'EditSat',
+      });
+      if (!res.ok) {
+        showToast(res.error, 'error');
+        return;
+      }
+      const phone = await computePhoneIdentity();
+      await updateDoc(doc(db, 'accessCodes', session.codeHash), {
+        deviceId: phone.deviceId,
+        deviceFingerprint: phone.deviceFingerprint,
+        deviceLabel: phone.deviceLabel,
+        passkeyCredId: res.meta.credId,
+        passkeyLabel: res.meta.label,
+        lastUsedAt: serverTimestamp(),
+      });
+      const nextSession: AuthSession = { ...session, passkeyEnabled: true, deviceLabel: phone.deviceLabel };
+      setSession(nextSession);
+      savePersistentSession(nextSession);
+      showToast('تم تفعيل الدخول بالبصمة على هذا الهاتف بنجاح.', 'success');
+    } catch {
+      showToast('تعذّر حفظ بيانات البصمة. تأكد من الاتصال بالإنترنت.', 'error');
+    } finally {
+      setBioEnrolling(false);
+    }
+  }, [session, config.appName, showToast]);
 
   const handleSaveConfig = async (next: AppConfig) => {
     if (!isOwner || !session?.ownerUid) return;
@@ -1254,7 +1377,7 @@ export default function App() {
       { id: 'ai', label: nl.ai, shortLabel: 'AI', icon: Sparkles, group: 'tools' },
       { id: 'history', label: nl.history, shortLabel: 'السجل', icon: History, group: 'tools' },
     ];
-    if (isOwner) {
+    if (isOwnerPanelUnlocked) {
       list.push({ id: 'owner', label: nl.owner, shortLabel: 'المالك', icon: Shield, group: 'owner' });
     }
     const order = config.navOrder && config.navOrder.length > 0 ? config.navOrder : DEFAULT_APP_CONFIG.navOrder || [];
@@ -1265,16 +1388,16 @@ export default function App() {
       if (b.id === 'owner') return -1;
       return (rank.get(a.id) ?? 99) - (rank.get(b.id) ?? 99);
     });
-  }, [config.navLabels, config.navOrder, isOwner]);
+  }, [config.navLabels, config.navOrder, isOwnerPanelUnlocked]);
 
   const navGroups = useMemo(
     () => [
       { id: 'editor', title: 'التحرير والملفات' },
       { id: 'encyclopedia', title: 'الموسوعة والبحث' },
       { id: 'tools', title: 'الأدوات والسجل' },
-      ...(isOwner ? [{ id: 'owner', title: 'الإدارة' }] : []),
+      ...(isOwnerPanelUnlocked ? [{ id: 'owner', title: 'الإدارة' }] : []),
     ],
-    [isOwner]
+    [isOwnerPanelUnlocked]
   );
 
   if (!authReady && (!session || session.mode === 'owner')) {
@@ -1296,7 +1419,7 @@ export default function App() {
     );
   }
 
-  if (config.maintenanceMode && !isOwner) {
+  if (config.maintenanceMode && !isOwnerPanelUnlocked) {
     return (
       <div className="min-h-screen flex items-center justify-center p-6 bg-[var(--sat-canvas)]">
         <div className="max-w-md w-full sat-card rounded-3xl p-8 text-center space-y-4">
@@ -1309,13 +1432,15 @@ export default function App() {
             developerName={config.developerName}
             compact
           />
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="min-h-[42px] px-5 rounded-xl border border-[var(--sat-border)] text-xs font-bold cursor-pointer"
-          >
-            تسجيل الخروج
-          </button>
+          {isOwnerPanelUnlocked && (
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="min-h-[42px] px-5 rounded-xl border border-[var(--sat-border)] text-xs font-bold cursor-pointer"
+            >
+              تسجيل الخروج
+            </button>
+          )}
         </div>
       </div>
     );
@@ -1477,17 +1602,82 @@ export default function App() {
             >
               {isDark ? <Sun className="w-4 h-4 sat-text-accent" /> : <Moon className="w-4 h-4 sat-text-primary" />}
             </button>
-            <button
-              type="button"
-              onClick={handleLogout}
-              title="خروج"
-              aria-label="خروج"
-              className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:brightness-95 transition cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+            {isOwnerPanelUnlocked && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="خروج المالك"
+                aria-label="خروج المالك"
+                className="min-h-[40px] min-w-[40px] rounded-xl sat-surface-muted flex items-center justify-center hover:brightness-95 transition cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </header>
+
+        {/* Live Subscription Duration & Phone Binding Bar (for code users — NO logout) */}
+        {session.mode === 'code' && (() => {
+          void codeTick;
+          const cd = computeCountdown(session.expiresAt ?? null);
+          const expiryDateStr = session.expiresAt
+            ? new Date(session.expiresAt).toLocaleDateString('ar-EG', {
+                year: 'numeric',
+                month: 'short',
+                day: 'numeric',
+              })
+            : null;
+          const toneCls =
+            cd.status === 'expired'
+              ? 'bg-[var(--sat-danger-soft)] border-[var(--sat-danger)]/25 sat-text-danger'
+              : cd.status === 'expiring_soon'
+              ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+              : 'bg-[var(--sat-surface)] border-[var(--sat-border)] text-[var(--sat-text)]';
+          return (
+            <div className={`border-b px-3 sm:px-6 py-2 ${toneCls}`}>
+              <div className="max-w-6xl mx-auto flex items-center justify-between gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowCodeModal(true)}
+                  className="min-w-0 flex items-center gap-2 text-right hover:opacity-85 transition cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5 sat-text-primary shrink-0" />
+                  <span className="font-bold truncate">
+                    {cd.status === 'permanent' ? 'اشتراك دائم' : `متبقي: ${cd.label}`}
+                  </span>
+                  {expiryDateStr && (
+                    <span className="text-[var(--sat-text-muted)] truncate hidden sm:inline">
+                      · ينتهي: {expiryDateStr}
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                    <Lock className="w-3 h-3" />
+                    <span className="hidden xs:inline">مربوط بهاتفك</span>
+                  </span>
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {expiryDateStr && (
+                    <span className="text-[11px] text-[var(--sat-text-muted)] sm:hidden">
+                      {expiryDateStr}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowCodeModal(true)}
+                    className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 border transition cursor-pointer ${
+                      session.passkeyEnabled
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'border-[var(--sat-primary)]/30 bg-[var(--sat-primary-soft)] sat-text-primary'
+                    }`}
+                  >
+                    <Fingerprint className="w-3.5 h-3.5" />
+                    <span>{session.passkeyEnabled ? 'البصمة مفعّلة' : 'البصمة'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Optional Owner Announcement */}
         {config.showAnnouncement && config.announcement.trim() && (
@@ -2182,10 +2372,17 @@ export default function App() {
           )}
 
           {/* OWNER PANEL TAB */}
-          {activeTab === 'owner' && isOwner && session.ownerUid && (
+          {activeTab === 'owner' && isOwnerPanelUnlocked && (
             <OwnerPanel
               config={config}
-              ownerUid={session.ownerUid}
+              ownerUid={session.ownerUid || ''}
+              ownerToken={ownerToken}
+              hasFirebaseOwnerAuth={isOwner}
+              onConnectOwnerGoogle={handleConnectOwnerGoogle}
+              onOwnerTokenIssued={(tok) => {
+                ownerTokenRef.current = tok;
+                setOwnerToken(tok);
+              }}
               onSaveConfig={handleSaveConfig}
               onToast={showToast}
             />
@@ -2433,6 +2630,105 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Subscription Duration, Phone Lock & Biometric Setup Modal */}
+      {showCodeModal && session.mode === 'code' && (() => {
+        void codeTick;
+        const cd = computeCountdown(session.expiresAt ?? null);
+        const expiryFull = session.expiresAt
+          ? new Date(session.expiresAt).toLocaleString('ar-EG', {
+              year: 'numeric',
+              month: 'long',
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : 'دائم (بلا تاريخ انتهاء)';
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setShowCodeModal(false)}
+          >
+            <div
+              className="sat-card rounded-3xl w-full max-w-md p-5 sm:p-6 space-y-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-5 h-5 sat-text-primary" />
+                  <h3 className="text-base font-extrabold">تفاصيل الكود والهاتف</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCodeModal(false)}
+                  aria-label="إغلاق"
+                  className="p-2 rounded-xl sat-surface-muted hover:brightness-95 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 text-sm">
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[var(--sat-surface-muted)] border border-[var(--sat-border)]">
+                  <span className="text-xs text-[var(--sat-text-muted)]">الكود</span>
+                  <span dir="ltr" className="font-mono-data font-bold sat-text-primary">
+                    {session.mask || '••••'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[var(--sat-surface-muted)] border border-[var(--sat-border)]">
+                  <span className="text-xs text-[var(--sat-text-muted)]">المدة المتبقية</span>
+                  <span
+                    className={`font-bold ${
+                      cd.status === 'expired'
+                        ? 'sat-text-danger'
+                        : cd.status === 'expiring_soon'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {cd.label}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--sat-surface-muted)] border border-[var(--sat-border)]">
+                  <span className="text-xs text-[var(--sat-text-muted)] shrink-0">ينتهي في</span>
+                  <span className="font-semibold text-xs text-left">{expiryFull}</span>
+                </div>
+                <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--sat-surface-muted)] border border-[var(--sat-border)]">
+                  <span className="text-xs text-[var(--sat-text-muted)] inline-flex items-center gap-1 shrink-0">
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>الهاتف المرتبط</span>
+                  </span>
+                  <span dir="ltr" className="font-mono-data text-xs font-semibold truncate">
+                    {session.deviceLabel || 'مربوط بهذا الهاتف'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={handleEnableBiometric}
+                  disabled={bioEnrolling || !bioSupported}
+                  className="w-full min-h-[46px] rounded-xl sat-btn-primary text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                >
+                  {bioEnrolling ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Fingerprint className="w-5 h-5" />
+                  )}
+                  <span>
+                    {session.passkeyEnabled
+                      ? 'تحديث بصمة الهاتف'
+                      : bioSupported
+                      ? 'تفعيل الدخول بالبصمة'
+                      : 'البصمة غير مدعومة'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Interactive User Guide Modal */}
       <GuideModal
