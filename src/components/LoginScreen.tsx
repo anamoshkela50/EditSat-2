@@ -51,7 +51,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [bioSupported, setBioSupported] = useState(false);
   const [passkeyMeta, setPasskeyMeta] = useState<LocalPasskeyMeta | null>(() => loadLocalPasskeyMeta());
 
-  // Hidden owner password login (3 rapid taps on lock/brand, Ctrl+Shift+O, or ?owner=1)
+  // Hidden owner login (5 rapid taps on logo, Ctrl+Shift+O, or ?owner=1)
   const [showOwnerAccess, setShowOwnerAccess] = useState(() => {
     try {
       return new URLSearchParams(window.location.search).get('owner') === '1';
@@ -73,7 +73,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const registerSecretTap = () => {
     tapCountRef.current += 1;
     if (tapTimerRef.current) window.clearTimeout(tapTimerRef.current);
-    if (tapCountRef.current >= 3) {
+    if (tapCountRef.current >= 5) {
       tapCountRef.current = 0;
       setShowOwnerAccess(true);
       setError('');
@@ -81,7 +81,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
     tapTimerRef.current = window.setTimeout(() => {
       tapCountRef.current = 0;
-    }, 1500);
+    }, 2500);
   };
 
   useEffect(() => {
