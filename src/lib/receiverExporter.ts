@@ -30,6 +30,28 @@ const UNICODE_TO_WIN1256 = new Map<number, number>([
   [0x0698, 0x8E], [0x06AF, 0x90], [0x06A9, 0xDF], [0x06CC, 0xED],
 ]);
 
+/**
+ * ISO-8859-6 encoding map for Arabic receivers (Sunplus/GX/StarSat/etc.).
+ * Distinct from Windows-1256: e.g. ل=0xE4 (not 0xE1), م=0xE5 (not 0xE3), ي=0xEA (not 0xED).
+ */
+const UNICODE_TO_ISO8859_6 = new Map<number, number>([
+  [0x00AD, 0xAD],
+  [0x060C, 0xAC], [0x061B, 0xBB], [0x061F, 0xBF],
+  [0x0621, 0xC1], [0x0622, 0xC2], [0x0623, 0xC3], [0x0624, 0xC4],
+  [0x0625, 0xC5], [0x0626, 0xC6], [0x0627, 0xC7], [0x0628, 0xC8],
+  [0x0629, 0xC9], [0x062A, 0xCA], [0x062B, 0xCB], [0x062C, 0xCC],
+  [0x062D, 0xCD], [0x062E, 0xCE], [0x062F, 0xCF], [0x0630, 0xD0],
+  [0x0631, 0xD1], [0x0632, 0xD2], [0x0633, 0xD3], [0x0634, 0xD4],
+  [0x0635, 0xD5], [0x0636, 0xD6], [0x0637, 0xD7], [0x0638, 0xD8],
+  [0x0639, 0xD9], [0x063A, 0xDA],
+  [0x0640, 0xE0], [0x0641, 0xE1], [0x0642, 0xE2], [0x0643, 0xE3],
+  [0x0644, 0xE4], [0x0645, 0xE5], [0x0646, 0xE6], [0x0647, 0xE7],
+  [0x0648, 0xE8], [0x0649, 0xE9], [0x064A, 0xEA],
+  [0x064B, 0xEB], [0x064C, 0xEC], [0x064D, 0xED], [0x064E, 0xEE],
+  [0x064F, 0xEF], [0x0650, 0xF0], [0x0651, 0xF1], [0x0652, 0xF2],
+  [0x0671, 0xC7], [0x06A9, 0xE3], [0x06CC, 0xEA],
+]);
+
 export function encodeTextToBytes(text: string, encoding: EncodingOption): Uint8Array {
   if (encoding === 'utf-16le') {
     const out = new Uint8Array(text.length * 2);
@@ -50,12 +72,12 @@ export function encodeTextToBytes(text: string, encoding: EncodingOption): Uint8
     return out;
   }
   if (encoding === 'windows-1256' || encoding === 'iso-8859-6') {
+    const map = encoding === 'iso-8859-6' ? UNICODE_TO_ISO8859_6 : UNICODE_TO_WIN1256;
     const out: number[] = [];
     for (let i = 0; i < text.length; i++) {
       const code = text.charCodeAt(i);
       if (code < 0x80) out.push(code);
-      else if (UNICODE_TO_WIN1256.has(code)) out.push(UNICODE_TO_WIN1256.get(code)!);
-      else if (code === 0x0660) out.push(0x30);
+      else if (map.has(code)) out.push(map.get(code)!);
       else if (code >= 0x0660 && code <= 0x0669) out.push(0x30 + (code - 0x0660));
       else out.push(0x20);
     }
@@ -266,10 +288,237 @@ export function exportSoftCamKey(keys: BissKeyItem[], fileName = 'SoftCam.Key'):
   triggerDownload(new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' }), fileName);
 }
 
+function setFlagPreservingType(obj: Record<string, unknown>, key: string, value: boolean): void {
+  const prev = obj[key];
+  if (typeof prev === 'boolean') obj[key] = value;
+  else if (typeof prev === 'number') obj[key] = value ? 1 : 0;
+  else if (typeof prev === 'string') obj[key] = prev === 'true' || prev === 'false' ? (value ? 'true' : 'false') : value ? '1' : '0';
+  else obj[key] = value ? 1 : 0;
+}
+
+function getNestedContainer(root: unknown, path: string[]): Record<string, unknown> | null {
+  let cur: unknown = root;
+  for (const seg of path) {
+    if (!cur || typeof cur !== 'object' || Array.isArray(cur)) return null;
+    cur = (cur as Record<string, unknown>)[seg];
+  }
+  return cur && typeof cur === 'object' && !Array.isArray(cur) ? (cur as Record<string, unknown>) : null;
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((acc, p) => acc + p.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+/**
+ * Rebuilds a structured JSON / CHL (Chmax) / SDX JSON file losslessly in the exact original schema:
+ * - Preserves all unknown firmware fields (PIDs, SID, TSID, ONID, FEC, sat_id, tp_id, CAS, headers, etc.)
+ * - Applies edited/Arabized channel names, current order (sequential 1..N), and fav/lock/scramble flags
+ * - Preserves original encoding, BOM, NDJSON / pretty-print format, and any binary prefix header bytes
+ */
+export function rebuildStructuredJsonBytes(
+  dataset: ParsedDataset,
+  channels: Channel[]
+): Uint8Array | null {
+  const meta = dataset.rawJsonMeta;
+  if (!meta || meta.roots.length === 0 || meta.chArrays.length === 0) return null;
+
+  const clonedRoots: unknown[] = JSON.parse(JSON.stringify(meta.roots));
+  const activeChannels = channels.filter((c) => !c.isDeveloperChannel);
+
+  const getOriginalItem = (arrMetaIdx: number, origItemIdx: number): Record<string, unknown> | null => {
+    const arrMeta = meta.chArrays[arrMetaIdx];
+    if (!arrMeta) return null;
+    const root = clonedRoots[arrMeta.rootIdx];
+    if (meta.isStandaloneStream) {
+      return root && typeof root === 'object' && !Array.isArray(root) ? (root as Record<string, unknown>) : null;
+    }
+    if (arrMeta.key === '' && Array.isArray(root)) {
+      const it = root[origItemIdx];
+      return it && typeof it === 'object' && !Array.isArray(it) ? (it as Record<string, unknown>) : null;
+    }
+    const container = getNestedContainer(root, arrMeta.path);
+    const list = container?.[arrMeta.key];
+    if (Array.isArray(list)) {
+      const it = list[origItemIdx];
+      return it && typeof it === 'object' && !Array.isArray(it) ? (it as Record<string, unknown>) : null;
+    }
+    return null;
+  };
+
+  const applyChannelEdits = (
+    target: Record<string, unknown>,
+    arrMeta: (typeof meta.chArrays)[number],
+    ch: Channel,
+    seqOrder: number
+  ): Record<string, unknown> => {
+    target[arrMeta.nameKey] = ch.name;
+    if (arrMeta.orderKey) {
+      target[arrMeta.orderKey] = typeof target[arrMeta.orderKey] === 'string' ? String(seqOrder) : seqOrder;
+    }
+    if (arrMeta.favKey) setFlagPreservingType(target, arrMeta.favKey, ch.favorite);
+    if (arrMeta.lockKey) setFlagPreservingType(target, arrMeta.lockKey, ch.locked);
+    if (arrMeta.scramKey) setFlagPreservingType(target, arrMeta.scramKey, ch.scrambled);
+    return target;
+  };
+
+  let serialized = '';
+
+  if (meta.isStandaloneStream) {
+    const chRootIndices = new Set(meta.chArrays.map((a) => a.rootIdx));
+    const outObjects: unknown[] = [];
+    // Keep non-channel objects (sat/tp/header records) in their original stream position
+    for (let i = 0; i < clonedRoots.length; i++) {
+      if (!chRootIndices.has(i)) outObjects.push(clonedRoots[i]);
+    }
+    let seq = 1;
+    for (const ch of activeChannels) {
+      if (!ch.rawRecordRef) continue;
+      const [arrIdxStr, itemIdxStr] = ch.rawRecordRef.split(':');
+      const arrIdx = Number(arrIdxStr);
+      const itemIdx = Number(itemIdxStr);
+      const arrMeta = meta.chArrays[arrIdx];
+      const baseObj = getOriginalItem(arrIdx, itemIdx);
+      if (!arrMeta || !baseObj) continue;
+      outObjects.push(applyChannelEdits(baseObj, arrMeta, ch, seq++));
+    }
+    serialized = outObjects.map((o) => JSON.stringify(o)).join('\n');
+  } else {
+    // Group current channels back into their original array slots while honoring the NEW order
+    const rebuiltArrays = meta.chArrays.map(() => [] as Record<string, unknown>[]);
+    const seqPerArray = meta.chArrays.map(() => 1);
+    let globalSeq = 1;
+
+    for (const ch of activeChannels) {
+      if (!ch.rawRecordRef) continue;
+      const [arrIdxStr, itemIdxStr] = ch.rawRecordRef.split(':');
+      const arrIdx = Number(arrIdxStr);
+      const itemIdx = Number(itemIdxStr);
+      const arrMeta = meta.chArrays[arrIdx];
+      const baseObj = getOriginalItem(arrIdx, itemIdx);
+      if (!arrMeta || !baseObj) continue;
+      const orderNum = meta.chArrays.length === 1 ? globalSeq++ : seqPerArray[arrIdx]++;
+      rebuiltArrays[arrIdx].push(applyChannelEdits(baseObj, arrMeta, ch, orderNum));
+    }
+
+    for (let i = 0; i < meta.chArrays.length; i++) {
+      const arrMeta = meta.chArrays[i];
+      if (arrMeta.key === '' && Array.isArray(clonedRoots[arrMeta.rootIdx])) {
+        clonedRoots[arrMeta.rootIdx] = rebuiltArrays[i];
+      } else {
+        const container = getNestedContainer(clonedRoots[arrMeta.rootIdx], arrMeta.path);
+        if (container) {
+          container[arrMeta.key] = rebuiltArrays[i];
+        }
+      }
+    }
+
+    if (meta.isNdjson) {
+      serialized = clonedRoots.map((o) => JSON.stringify(o)).join('\n');
+    } else {
+      const single = clonedRoots[0];
+      serialized = meta.prettyPrint ? JSON.stringify(single, null, 2) : JSON.stringify(single);
+    }
+  }
+
+  const bodyBytes = encodeTextToBytes(serialized, meta.encoding);
+  const parts: Uint8Array[] = [];
+  if (meta.prefixBytes && meta.prefixBytes.length > 0) {
+    parts.push(meta.prefixBytes);
+  }
+  if (meta.hadBom) {
+    if (meta.encoding === 'utf-8') parts.push(new Uint8Array([0xef, 0xbb, 0xbf]));
+    else if (meta.encoding === 'utf-16le') parts.push(new Uint8Array([0xff, 0xfe]));
+    else if (meta.encoding === 'utf-16be') parts.push(new Uint8Array([0xfe, 0xff]));
+  }
+  parts.push(bodyBytes);
+  return concatBytes(parts);
+}
+
+/**
+ * Patches binary receiver channel files in place — and when channels belong to a contiguous
+ * fixed-stride binary table (dataset.binaryRecordStride), reorders the FULL fixed-size records
+ * to match the user's sorted channel order before patching each name with the original encoding.
+ */
+export function patchBinaryChannelBytes(
+  dataset: ParsedDataset,
+  channels: Channel[]
+): Uint8Array | null {
+  if (!dataset.rawBytes) return null;
+  const patched = new Uint8Array(dataset.rawBytes);
+  const enc = dataset.encodingUsed === 'auto' ? 'windows-1256' : dataset.encodingUsed;
+  const stride = dataset.binaryRecordStride;
+
+  const editable = channels.filter(
+    (ch) => !ch.isDeveloperChannel && ch.byteOffset !== undefined && (ch.rawNameMaxBytes || 0) > 0
+  );
+
+  // Check if all editable records align to one contiguous fixed-stride table for lossless reordering
+  if (stride && stride >= 8 && editable.length >= 2) {
+    const offsets = editable.map((c) => c.byteOffset!);
+    const uniqueSorted = [...new Set(offsets)].sort((a, b) => a - b);
+    const minOff = uniqueSorted[0];
+    const maxOff = uniqueSorted[uniqueSorted.length - 1];
+    const sameStride = uniqueSorted.every((off) => (off - minOff) % stride === 0);
+    const maxLen = Math.max(...editable.map((c) => c.rawNameMaxBytes || 0));
+    const tableEnd = maxOff + stride;
+
+    if (sameStride && uniqueSorted.length === editable.length && maxLen < stride && tableEnd <= patched.length) {
+      // Snapshot each original slot slice [slotStart .. slotStart + stride)
+      const slotSnapshots = uniqueSorted.map((slotStart) =>
+        dataset.rawBytes!.slice(slotStart, slotStart + stride)
+      );
+      const offToSlotIdx = new Map<number, number>();
+      uniqueSorted.forEach((off, idx) => offToSlotIdx.set(off, idx));
+
+      // Write reordered full binary records back into the exact same slot positions
+      for (let i = 0; i < editable.length; i++) {
+        const ch = editable[i];
+        const origSlotIdx = offToSlotIdx.get(ch.byteOffset!);
+        if (origSlotIdx === undefined) continue;
+        const targetStart = uniqueSorted[i];
+        const recordCopy = new Uint8Array(slotSnapshots[origSlotIdx]);
+        const nameMax = ch.rawNameMaxBytes || maxLen;
+        const encoded = encodeTextToBytes(ch.name, enc);
+        for (let b = 0; b < nameMax && b < recordCopy.length; b++) {
+          recordCopy[b] = 0;
+        }
+        const copyLen = Math.min(encoded.length, Math.max(0, nameMax - 1));
+        for (let b = 0; b < copyLen && b < recordCopy.length; b++) {
+          recordCopy[b] = encoded[b];
+        }
+        patched.set(recordCopy, targetStart);
+      }
+      return patched;
+    }
+  }
+
+  // Safe fallback: patch edited names strictly in place at original byte offsets
+  for (const ch of editable) {
+    const start = ch.byteOffset!;
+    const maxLen = ch.rawNameMaxBytes!;
+    const encoded = encodeTextToBytes(ch.name, enc);
+    for (let i = 0; i < maxLen && start + i < patched.length; i++) {
+      patched[start + i] = 0;
+    }
+    const copyLen = Math.min(encoded.length, Math.max(0, maxLen - 1));
+    for (let i = 0; i < copyLen && start + i < patched.length; i++) {
+      patched[start + i] = encoded[i];
+    }
+  }
+  return patched;
+}
+
 /**
  * Exports in the ORIGINAL file format & extension whenever possible.
- * For binary receiver files (.bin/.abs/.service/.db), patches ONLY the edited channel names
- * directly into the exact original byte offsets using the original encoding and fixed width.
+ * - For structured JSON / CHL (Chmax) / SDX JSON files: rebuilds exact schema preserving unknown firmware fields & current order.
+ * - For binary receiver files (.bin/.abs/.chl/.sdx/.service/.db): reorders contiguous fixed-stride records and patches names with exact encoding.
  */
 export function exportInOriginalFormat(
   dataset: ParsedDataset | null,
@@ -284,28 +533,37 @@ export function exportInOriginalFormat(
   const baseName = dataset.fileName.replace(/\.[^.]+$/, '') || 'EditSat_channels';
   const ext = dataset.fileExtension || 'xml';
 
-  if (dataset.rawBytes && dataset.detectedFormat.includes('ثنائي')) {
-    const patched = new Uint8Array(dataset.rawBytes);
-    const enc = dataset.encodingUsed === 'auto' ? 'windows-1256' : dataset.encodingUsed;
-    for (const ch of channels) {
-      if (ch.byteOffset === undefined || !ch.rawNameMaxBytes) continue;
-      if (ch.isDeveloperChannel) continue;
-      const encoded = encodeTextToBytes(ch.name, enc);
-      const maxLen = ch.rawNameMaxBytes;
-      for (let i = 0; i < maxLen && ch.byteOffset + i < patched.length; i++) {
-        patched[ch.byteOffset + i] = 0;
-      }
-      const copyLen = Math.min(encoded.length, maxLen - 1);
-      for (let i = 0; i < copyLen && ch.byteOffset + i < patched.length; i++) {
-        patched[ch.byteOffset + i] = encoded[i];
-      }
+  // 1. Lossless structured JSON / CHL (Chmax) / SDX JSON export preserving exact extension & receiver schema
+  if (dataset.rawJsonMeta) {
+    const rebuilt = rebuildStructuredJsonBytes(dataset, channels);
+    if (rebuilt) {
+      const outExt = ext === 'rar' || ext === 'zip' || ext === 'gz' ? 'json' : ext;
+      const mime = outExt === 'json' ? 'application/json;charset=utf-8' : 'application/octet-stream';
+      triggerDownload(new Blob([rebuilt as Uint8Array<ArrayBuffer>], { type: mime }), `${baseName}_edited.${outExt}`);
+      return;
     }
-    const outExt = ext === 'rar' || ext === 'zip' || ext === 'gz' ? 'bin' : ext;
-    triggerDownload(
-      new Blob([patched], { type: 'application/octet-stream' }),
-      `${baseName}_edited.${outExt}`
-    );
-    return;
+  }
+
+  // 2. Binary receiver file patching + contiguous fixed-stride record reordering
+  if (dataset.rawBytes && dataset.detectedFormat.includes('ثنائي')) {
+    const patched = patchBinaryChannelBytes(dataset, channels);
+    if (patched) {
+      const outExt = ext === 'rar' || ext === 'zip' || ext === 'gz' ? 'bin' : ext;
+      triggerDownload(
+        new Blob([patched as Uint8Array<ArrayBuffer>], { type: 'application/octet-stream' }),
+        `${baseName}_edited.${outExt}`
+      );
+      return;
+    }
+  }
+
+  // 3. XML / SatcoDX / text-based .chl & .sdx must ALWAYS keep their original extension (never degrade to .txt)
+  if (ext === 'chl' || ext === 'sdx') {
+    const orig = (dataset.originalText || '').trim();
+    if (orig.startsWith('<') || dataset.detectedFormat.toUpperCase().includes('XML')) {
+      return exportAsXml(satellites, channels, `${baseName}_edited.${ext}`);
+    }
+    return exportAsJson(satellites, channels, `${baseName}_edited.${ext}`);
   }
 
   if (ext === 'xml') return exportAsXml(satellites, channels, `${baseName}_edited.xml`);
@@ -343,7 +601,9 @@ export function convertAndDownloadDataset(
       exportInOriginalFormat(dataset, satellites, channels);
       binaryPatched = Boolean(dataset?.rawBytes && dataset.detectedFormat.includes('ثنائي'));
       if (binaryPatched) {
-        warnings.push('التعديل الثنائي يحفظ أسماء القنوات المعدّلة داخل نفس مواضع البايتات الأصلية للحفاظ على سلامة الملف.');
+        warnings.push('تم التعديل الثنائي مع الحفاظ على بنية الملف الأصلي والترميز وتحديث الترتيب والأسماء.');
+      } else if (dataset?.rawJsonMeta) {
+        convertedFields = [...convertedFields, 'جميع حقول السوفت الأصلية (PIDs / SID / FEC / Headers)'];
       }
       break;
     case 'xml':

@@ -6,6 +6,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createExtractorFromData } from 'node-unrar-js';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { getOrCreateUser, getSavedListsForFirebaseUid } from './src/db/users.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -3130,6 +3132,20 @@ ${voiceRule}
     } catch (err) {
       const { status, message } = formatArabicError(err);
       res.status(status).json({ error: message });
+    }
+  });
+
+  app.get('/api/sql/saved-lists', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      await getOrCreateUser(uid, email);
+      const lists = await getSavedListsForFirebaseUid(uid);
+      res.json({ lists });
+    } catch (error: unknown) {
+      console.error('Failed to fetch saved lists:', error);
+      const message = error instanceof Error ? error.message : 'Failed to fetch saved lists';
+      res.status(500).json({ error: message });
     }
   });
 

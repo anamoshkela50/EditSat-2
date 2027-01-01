@@ -75,7 +75,36 @@ export interface Channel {
   recordLength?: number;
   rawNameMaxBytes?: number;
   sourceEncoding?: EncodingOption;
+  sourceOrder?: number;
+  rawRecordRef?: string;
   isDeveloperChannel?: boolean;
+}
+
+export interface RawJsonChannelArrayMeta {
+  rootIdx: number;
+  path: string[];
+  key: string;
+  nameKey: string;
+  orderKey?: string;
+  favKey?: string;
+  lockKey?: string;
+  scramKey?: string;
+  satKey?: string;
+  freqKey?: string;
+  srKey?: string;
+  polKey?: string;
+  isRadio?: boolean;
+}
+
+export interface RawStructuredJsonMeta {
+  roots: unknown[];
+  prefixBytes?: Uint8Array;
+  encoding: Exclude<EncodingOption, 'auto'>;
+  hadBom: boolean;
+  isNdjson: boolean;
+  prettyPrint: boolean;
+  chArrays: RawJsonChannelArrayMeta[];
+  isStandaloneStream?: boolean;
 }
 
 export interface ParsedDataset {
@@ -90,6 +119,7 @@ export interface ParsedDataset {
   warnings: string[];
   rawBytes?: Uint8Array;
   originalText?: string;
+  rawJsonMeta?: RawStructuredJsonMeta;
   binaryRecordStride?: number;
   binaryNameOffset?: number;
   binaryNameMaxLen?: number;

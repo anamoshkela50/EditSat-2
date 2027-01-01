@@ -9,6 +9,8 @@ import type {
   FileDiagnostics,
   ParsedDataset,
   Polarization,
+  RawJsonChannelArrayMeta,
+  RawStructuredJsonMeta,
   ReceiverProfileId,
   Satellite,
 } from '../types';
@@ -182,8 +184,35 @@ export function decodeBytes(bytes: Uint8Array, encoding: Exclude<EncodingOption,
   }
 }
 
+/**
+ * Repairs UTF-8 Arabic byte sequences that were mistakenly decoded as Latin-1/Windows-1252
+ * (e.g. "Ø§Ù„Ø¬Ø²ÙŠØ±Ø©" -> "الجزيرة") ONLY when strict UTF-8 decoding succeeds AND increases Arabic letters.
+ */
+function repairUtf8Mojibake(raw: string): string {
+  if (!/[\u00C2-\u00DF][\u0080-\u00BF]|[\u00E0-\u00EF][\u0080-\u00BF]{2}/.test(raw)) {
+    return raw;
+  }
+  // All characters must fit inside a single byte (0x00..0xFF)
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code > 0xff) return raw;
+    bytes[i] = code;
+  }
+  try {
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const beforeAr = (raw.match(/[\u0600-\u06FF]/g) || []).length;
+    const afterAr = (decoded.match(/[\u0600-\u06FF]/g) || []).length;
+    if (afterAr > beforeAr) return decoded;
+  } catch {
+    // Not valid UTF-8 mojibake sequence
+  }
+  return raw;
+}
+
 function cleanDecodedText(raw: string): string {
-  const normalized = /[\uFB50-\uFDFF\uFE70-\uFEFC]/.test(raw) ? raw.normalize('NFKC') : raw;
+  const unrepaired = repairUtf8Mojibake(raw);
+  const normalized = /[\uFB50-\uFDFF\uFE70-\uFEFC]/.test(unrepaired) ? unrepaired.normalize('NFKC') : unrepaired;
   return normalized
     .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
     .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
@@ -204,25 +233,31 @@ export function scoreChannelName(raw: string): number {
 
   // Reject archive/file/system names immediately
   if (/dump_all|\.(bin|rar|zip|abs|db|sdx|udf|xml|tar|gz|7z|exe|dll|so|cfg|ini|img|rom)\b/i.test(s)) return -100;
-  if (/[\\<>;=`~$^{}§¤±×÷¿¡،؛؟«»µÿ]/.test(s)) return -100;
-  if (/^[\d\u0660-\u0669\s\-_+.:#*'"|/()]+$/.test(s)) return -100;
+  if (/[\\<>;=`~$^§¤±×÷¿¡،؛؟µÿ]/.test(s)) return -100;
+  if (/^[\d\u0660-\u0669\s\-_+.:#*'"|/()«»\[\]{}﴿﴾۩۞★☆◆◇●♥►◄♪♫•]+$/.test(s)) return -100;
 
   // Reject non-Arabic / non-Latin junk scripts (Hebrew, Cyrillic, Greek, CJK, Thai, etc.)
-  if (/[\u0370-\u05FF\u0900-\u0EFF\u1000-\u1FFF\u2100-\u2FFF\u3000-\u9FFF\uAC00-\uD7AF]/.test(s)) {
+  // Allow common decorative Arabic/media symbols in U+25A0..U+26FF (★☆◆◇●♥►◄♪♫)
+  if (/[\u0370-\u05FF\u0900-\u0EFF\u1000-\u1FFF\u2100-\u259F\u2700-\u2FFF\u3000-\u9FFF\uAC00-\uD7AF]/.test(s)) {
     return -100;
   }
 
-  // Reject classic ISO-8859-6 <-> Windows-1256 / binary mojibake Latin-1 symbols (allow only ° and ·)
-  if (/[\u00A1-\u00AF\u00B1-\u00B6\u00B8-\u00FF]/.test(s)) {
+  // Reject classic ISO-8859-6 <-> Windows-1256 / binary mojibake Latin-1 symbols (allow °, ·, «, »)
+  if (/[\u00A1-\u00AA\u00AC-\u00AF\u00B1-\u00B6\u00B8-\u00BA\u00BC-\u00FF]/.test(s)) {
     return -100;
   }
 
-  // Strip repeated decorative bars/dots/hyphens/tatweel only for scoring
-  const strippedDecor = s.replace(/[|\-._*•·\u0640]{2,}/g, ' ').replace(/\u0640/g, '').replace(/\s+/g, ' ').trim();
+  // Strip repeated decorative bars/dots/hyphens/tatweel/ornaments only for scoring
+  const strippedDecor = s
+    .replace(/[«»﴿﴾۩۞★☆◆◇●♥►◄♪♫•\[\]{}]/g, ' ')
+    .replace(/[|\-._*\u0640]{2,}/g, ' ')
+    .replace(/\u0640/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (strippedDecor.length < 2) return -100;
 
   // Reject excessive weird punctuation (allow legitimate dots, hyphens, plus, &, |, /, parentheses, and spaces)
-  const weirdPunct = (strippedDecor.match(/[!@#$%^*[\]?"',`_\\;]/g) || []).length;
+  const weirdPunct = (strippedDecor.match(/[!@#$%^*?"',`_\\;]/g) || []).length;
   if (weirdPunct >= 2) return -100;
   if (weirdPunct === 1 && !/[!&'+-]/.test(strippedDecor)) return -100;
 
@@ -245,7 +280,7 @@ export function scoreChannelName(raw: string): number {
     return -100;
   }
 
-  // Allow legitimate mixed Arabic+Latin short tokens like "قرآنHD", "MBC1مصر", "ONدراما" — reject random binary mixes like "كhايا" / "ذhرخأ1C"
+  // Allow legitimate mixed Arabic+Latin short tokens like "قرآنHD", "MBC1مصر", "ONدراما", "CNبالعربية" — reject random binary mixes like "كhايا" / "ذhرخأ1C"
   const tokens = strippedDecor.split(' ').filter(Boolean);
   for (const tok of tokens) {
     const tAr = (tok.match(/[\u0621-\u064A\u0671\u067E\u0686\u0698\u06AF]/g) || []).length;
@@ -253,7 +288,7 @@ export function scoreChannelName(raw: string): number {
     if (tAr > 0 && tLat > 0) {
       const stripped = tok.replace(/(FHD|UHD|4K|HD|SD|TV)$/i, '');
       if (/[\u0621-\u064A\u0671\u067E\u0686\u0698\u06AF]/.test(stripped) && /[A-Za-z]/.test(stripped)) {
-        const hasKnownPrefix = /^(MBC|DMC|CBC|ON|ART|OSN|BBC|FOX|SKY|SSC|NRT|LBC|MTV|B4U|ZEE|TEN|ROT|NILE|MIX)\d*[\u0621-\u064A]/i.test(stripped);
+        const hasKnownPrefix = /^(MBC|DMC|CBC|ON|ART|OSN|BBC|FOX|SKY|SSC|NRT|LBC|MTV|B4U|ZEE|TEN|ROT|NILE|MIX|CN|AD|HD|SD|TV|FM)\d*[\u0621-\u064A]/i.test(stripped);
         if (!hasKnownPrefix) {
           return -100;
         }
@@ -488,8 +523,8 @@ function findEmbeddedTextOffset(
     }
   }
 
-  // Detect GX/StarSat SDX Mode 2 / Mode 2A JSON object or stream after optional binary header
-  const jsonKeyRe = /"(?:sat|tp|prog|ch|service|freq|name|list|tv|radio|hd|ver|version|transponder|satellite)[^"]*"\s*:/i;
+  // Detect GX/StarSat SDX & CHL/Chmax JSON object or stream after optional binary header
+  const jsonKeyRe = /"(?:sat|sat_list|tp|tp_list|prog|prog_name|ch|ch_name|chName|channelList|channels|service|services|freq|name|list|tv|tv_list|radio|hd|ver|version|transponder|satellite)[^"]*"\s*:/i;
   const decoder = new TextDecoder('ascii', { fatal: false });
   for (let i = 0; i <= maxOff; i++) {
     const b = bytes[i];
@@ -1162,79 +1197,213 @@ function parseSdxOrbitalPos(obj: Record<string, unknown>): string {
   return '';
 }
 
+function findFirstPresentKey(obj: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const k of keys) {
+    if (k in obj && obj[k] !== undefined && obj[k] !== null && obj[k] !== '') {
+      return k;
+    }
+  }
+  return undefined;
+}
+
+function parseOptionalOrderNumber(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.round(n);
+}
+
+const SDX_SAT_LIST_KEYS = ['satellites', 'sats', 'SatList', 'SAT', 'satellite_list', 't_sat', 'sat_list', 'satlist', 'satellites_list', 'SatelliteList', 'Satellites'];
+const SDX_TP_LIST_KEYS = ['transponders', 'tps', 'TpList', 'TP', 'transponder_list', 't_tp', 'tp_list', 'tplist', 'TransponderList', 'Transponders'];
+const SDX_CH_LIST_KEYS = ['channels', 'progs', 'programs', 'services', 'ProgList', 'ChannelList', 'channelList', 'tv', 'tv_list', 'TVList', 'TV', 'ch', 't_prog', 'ch_list', 'chan_list', 'prog_list', 'program_list', 'Programs', 'Channels', 'ServiceList', 'services_list', 'items'];
+const SDX_RADIO_LIST_KEYS = ['radio', 'radio_list', 'RadioList', 'Radio'];
+const SDX_WRAPPER_KEYS = ['data', 'db', 'result', 'payload', 'database', 'root', 'export'];
+
+const CH_NAME_KEYS = ['name', 'title', 'prog_name', 'progName', 'ch_name', 'chName', 'channel_name', 'service_name', 'serviceName', 'ServiceName', 'ProgName', 'ChannelName', 's_name', 'sName', 'str_name', 'Name', 'Title', 'label', 'n'];
+const CH_ORDER_KEYS = ['order', 'num', 'number', 'chNum', 'ch_num', 'chNo', 'ch_no', 'progNo', 'prog_no', 'lcn', 'LCN', 'channelNum', 'channel_num', 'index', 'idx', 'pos'];
+const CH_FAV_KEYS = ['favorite', 'fav', 'is_fav', 'isFav'];
+const CH_LOCK_KEYS = ['locked', 'lock', 'is_lock', 'isLock'];
+const CH_SCRAM_KEYS = ['scrambled', 'scramble', 'cas', 'is_scramble', 'isScramble', 'encrypt', 'encrypted'];
+const CH_SAT_NAME_KEYS = ['satelliteName', 'sat_name', 'satName', 'SatName', 'satellite', 'satellite_name'];
+const CH_FREQ_KEYS = ['freq', 'frequency', 'tp_freq', 'Freq', 'Frequency', 'f'];
+const CH_SR_KEYS = ['sr', 'symbolRate', 'symbol_rate', 'symrate', 'sym_rate', 'symRate', 'sym', 'SR', 'SymbolRate', 's'];
+const CH_POL_KEYS = ['polar', 'pol', 'polarity', 'polarization', 'Pol', 'Polar', 'p'];
+
 function parseSdxJsonOrStream(
   text: string,
   providerName: string
-): { satellites: Satellite[]; channels: Channel[] } | null {
+): { satellites: Satellite[]; channels: Channel[]; rawJsonMeta?: RawStructuredJsonMeta } | null {
   if (!text.includes('{') && !text.includes('[')) return null;
-  const roots = extractJsonObjectsFromStream(text);
-  if (roots.length === 0) return null;
+  const trimmed = text.trim();
 
-  const SAT_LIST_KEYS = ['satellites', 'sats', 'SatList', 'SAT', 'satellite_list', 't_sat', 'sat_list', 'satlist', 'satellites_list', 'SatelliteList', 'Satellites'];
-  const TP_LIST_KEYS = ['transponders', 'tps', 'TpList', 'TP', 'transponder_list', 't_tp', 'tp_list', 'tplist', 'TransponderList', 'Transponders'];
-  const CH_LIST_KEYS = ['channels', 'progs', 'programs', 'services', 'ProgList', 'ChannelList', 'tv', 'tv_list', 'TVList', 'TV', 'ch', 't_prog', 'ch_list', 'chan_list', 'prog_list', 'program_list', 'Programs', 'Channels', 'ServiceList', 'services_list', 'items'];
-  const RADIO_LIST_KEYS = ['radio', 'radio_list', 'RadioList', 'Radio'];
+  let roots: unknown[] = [];
+  let isNdjson = false;
+  let prettyPrint = false;
+  let isTopLevelArray = false;
+
+  // Prefer single valid JSON parse so top-level object OR array structure is preserved 1:1 on export
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      isTopLevelArray = true;
+      roots = [parsed];
+    } else if (parsed && typeof parsed === 'object') {
+      roots = [parsed];
+    }
+    prettyPrint = /\n\s{2,}"/.test(trimmed);
+  } catch {
+    roots = extractJsonObjectsFromStream(text);
+    isNdjson = roots.length > 1;
+    prettyPrint = false;
+  }
+
+  if (roots.length === 0) return null;
 
   const satEntries: Array<Record<string, unknown>> = [];
   const tpEntries: Array<Record<string, unknown>> = [];
-  const chEntries: Array<{ obj: Record<string, unknown>; forceRadio: boolean }> = [];
+  const chArrays: RawJsonChannelArrayMeta[] = [];
+  const chEntries: Array<{ obj: Record<string, unknown>; forceRadio: boolean; arrMetaIdx: number; origItemIdx: number }> = [];
+  let isStandaloneStream = false;
 
-  for (const root of roots) {
-    if (!root || typeof root !== 'object') continue;
-    const rec = root as Record<string, unknown>;
-    let matchedContainer = false;
+  const sampleKey = (arr: unknown[], keys: string[]): string | undefined => {
+    for (const item of arr) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const hit = findFirstPresentKey(item as Record<string, unknown>, keys);
+        if (hit) return hit;
+      }
+    }
+    return undefined;
+  };
 
-    for (const k of SAT_LIST_KEYS) {
+  const registerChannelArray = (
+    rootIdx: number,
+    path: string[],
+    key: string,
+    arr: unknown[],
+    forceRadio: boolean
+  ) => {
+    const validItems = arr.filter((item) => item && typeof item === 'object' && !Array.isArray(item));
+    if (validItems.length === 0) return;
+    const nameKey = sampleKey(validItems, CH_NAME_KEYS) || 'name';
+    const meta: RawJsonChannelArrayMeta = {
+      rootIdx,
+      path,
+      key,
+      nameKey,
+      orderKey: sampleKey(validItems, CH_ORDER_KEYS),
+      favKey: sampleKey(validItems, CH_FAV_KEYS),
+      lockKey: sampleKey(validItems, CH_LOCK_KEYS),
+      scramKey: sampleKey(validItems, CH_SCRAM_KEYS),
+      satKey: sampleKey(validItems, CH_SAT_NAME_KEYS),
+      freqKey: sampleKey(validItems, CH_FREQ_KEYS),
+      srKey: sampleKey(validItems, CH_SR_KEYS),
+      polKey: sampleKey(validItems, CH_POL_KEYS),
+      isRadio: forceRadio || undefined,
+    };
+    const arrMetaIdx = chArrays.length;
+    chArrays.push(meta);
+    for (let i = 0; i < arr.length; i++) {
+      const item = arr[i];
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        chEntries.push({ obj: item as Record<string, unknown>, forceRadio, arrMetaIdx, origItemIdx: i });
+      }
+    }
+  };
+
+  const walkNode = (node: unknown, rootIdx: number, path: string[], depth: number): boolean => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+    const rec = node as Record<string, unknown>;
+    let matched = false;
+
+    for (const k of SDX_SAT_LIST_KEYS) {
       if (Array.isArray(rec[k])) {
-        matchedContainer = true;
+        matched = true;
         for (const item of rec[k] as unknown[]) {
-          if (item && typeof item === 'object') satEntries.push(item as Record<string, unknown>);
+          if (item && typeof item === 'object' && !Array.isArray(item)) satEntries.push(item as Record<string, unknown>);
         }
       }
     }
-    for (const k of TP_LIST_KEYS) {
+    for (const k of SDX_TP_LIST_KEYS) {
       if (Array.isArray(rec[k])) {
-        matchedContainer = true;
+        matched = true;
         for (const item of rec[k] as unknown[]) {
-          if (item && typeof item === 'object') tpEntries.push(item as Record<string, unknown>);
+          if (item && typeof item === 'object' && !Array.isArray(item)) tpEntries.push(item as Record<string, unknown>);
         }
       }
     }
-    for (const k of CH_LIST_KEYS) {
+    for (const k of SDX_CH_LIST_KEYS) {
       if (Array.isArray(rec[k])) {
-        matchedContainer = true;
-        for (const item of rec[k] as unknown[]) {
-          if (item && typeof item === 'object') chEntries.push({ obj: item as Record<string, unknown>, forceRadio: false });
-        }
+        const arr = rec[k] as unknown[];
+        registerChannelArray(rootIdx, path, k, arr, false);
+        matched = true;
       }
     }
-    for (const k of RADIO_LIST_KEYS) {
+    for (const k of SDX_RADIO_LIST_KEYS) {
       if (Array.isArray(rec[k])) {
-        matchedContainer = true;
-        for (const item of rec[k] as unknown[]) {
-          if (item && typeof item === 'object') chEntries.push({ obj: item as Record<string, unknown>, forceRadio: true });
+        const arr = rec[k] as unknown[];
+        registerChannelArray(rootIdx, path, k, arr, true);
+        matched = true;
+      }
+    }
+
+    if (depth < 3) {
+      for (const wk of SDX_WRAPPER_KEYS) {
+        if (rec[wk] && typeof rec[wk] === 'object' && !Array.isArray(rec[wk])) {
+          if (walkNode(rec[wk], rootIdx, [...path, wk], depth + 1)) {
+            matched = true;
+          }
         }
       }
     }
 
-    if (matchedContainer) continue;
+    return matched;
+  };
 
-    // Standalone stream object (NDJSON / StarSat SDX Mode 2A)
-    const objType = String(rec.type ?? rec.kind ?? rec.record_type ?? '').toLowerCase();
-    const hasFreq = pickFirstProp(rec, ['freq', 'frequency', 'tp_freq', 'Freq', 'Frequency', 'f']) !== undefined;
-    const hasSr = pickFirstProp(rec, ['sr', 'symbolRate', 'symbol_rate', 'symrate', 'sym_rate', 'SR', 'SymbolRate']) !== undefined;
-    const hasChName = pickFirstProp(rec, ['prog_name', 'ch_name', 'channel_name', 'service_name', 'ServiceName', 'ProgName', 'ChannelName', 's_name', 'str_name']) !== undefined;
-    const hasGenericName = pickFirstProp(rec, ['name', 'title', 'Name', 'Title', 'n']) !== undefined;
-    const hasPos = pickFirstProp(rec, ['position', 'pos', 'orbital', 'orbit', 'angle', 'longitude', 'lon', 'sat_pos', 'satPos', 'deg']) !== undefined;
-    const hasServiceId = pickFirstProp(rec, ['sid', 'service_id', 'ServiceId', 'vpid', 'video_pid', 'VideoPid', 'apid', 'audio_pid']) !== undefined;
-    const hasTpRef = pickFirstProp(rec, ['tp_id', 'tpId', 'tp_idx', 'tpIdx', 'transponder_id', 'transponderId', 'tp_no', 'tpNo']) !== undefined;
+  if (isTopLevelArray) {
+    const arr = roots[0] as unknown[];
+    // Handle top-level array of channel objects directly
+    registerChannelArray(0, [], '', arr, false);
+  } else {
+    for (let rootIdx = 0; rootIdx < roots.length; rootIdx++) {
+      const root = roots[rootIdx];
+      if (!root || typeof root !== 'object' || Array.isArray(root)) continue;
+      if (walkNode(root, rootIdx, [], 0)) continue;
 
-    if (objType === 'sat' || objType === 'satellite' || (hasPos && !hasFreq && !hasServiceId && !hasChName)) {
-      satEntries.push(rec);
-    } else if (objType === 'tp' || objType === 'transponder' || (hasFreq && hasSr && !hasChName && !hasServiceId && !hasGenericName)) {
-      tpEntries.push(rec);
-    } else if (objType === 'tv' || objType === 'radio' || objType === 'channel' || objType === 'prog' || objType === 'service' || hasChName || (hasGenericName && (hasFreq || hasServiceId || hasTpRef))) {
-      chEntries.push({ obj: rec, forceRadio: objType === 'radio' });
+      const rec = root as Record<string, unknown>;
+      // Standalone stream object (NDJSON / StarSat SDX Mode 2A)
+      const objType = String(rec.type ?? rec.kind ?? rec.record_type ?? '').toLowerCase();
+      const hasFreq = pickFirstProp(rec, CH_FREQ_KEYS) !== undefined;
+      const hasSr = pickFirstProp(rec, CH_SR_KEYS) !== undefined;
+      const hasChName = pickFirstProp(rec, ['prog_name', 'progName', 'ch_name', 'chName', 'channel_name', 'service_name', 'serviceName', 'ServiceName', 'ProgName', 'ChannelName', 's_name', 'sName', 'str_name']) !== undefined;
+      const hasGenericName = pickFirstProp(rec, ['name', 'title', 'Name', 'Title', 'label', 'n']) !== undefined;
+      const hasPos = pickFirstProp(rec, ['position', 'pos', 'orbital', 'orbit', 'angle', 'longitude', 'lon', 'sat_pos', 'satPos', 'deg']) !== undefined;
+      const hasServiceId = pickFirstProp(rec, ['sid', 'service_id', 'ServiceId', 'vpid', 'video_pid', 'VideoPid', 'apid', 'audio_pid']) !== undefined;
+      const hasTpRef = pickFirstProp(rec, ['tp_id', 'tpId', 'tp_idx', 'tpIdx', 'transponder_id', 'transponderId', 'tp_no', 'tpNo']) !== undefined;
+
+      if (objType === 'sat' || objType === 'satellite' || (hasPos && !hasFreq && !hasServiceId && !hasChName)) {
+        satEntries.push(rec);
+      } else if (objType === 'tp' || objType === 'transponder' || (hasFreq && hasSr && !hasChName && !hasServiceId && !hasGenericName)) {
+        tpEntries.push(rec);
+      } else if (objType === 'tv' || objType === 'radio' || objType === 'channel' || objType === 'prog' || objType === 'service' || hasChName || (hasGenericName && (hasFreq || hasServiceId || hasTpRef))) {
+        isStandaloneStream = true;
+        const arrMetaIdx = chArrays.length;
+        chArrays.push({
+          rootIdx,
+          path: [],
+          key: '',
+          nameKey: findFirstPresentKey(rec, CH_NAME_KEYS) || 'name',
+          orderKey: findFirstPresentKey(rec, CH_ORDER_KEYS),
+          favKey: findFirstPresentKey(rec, CH_FAV_KEYS),
+          lockKey: findFirstPresentKey(rec, CH_LOCK_KEYS),
+          scramKey: findFirstPresentKey(rec, CH_SCRAM_KEYS),
+          satKey: findFirstPresentKey(rec, CH_SAT_NAME_KEYS),
+          freqKey: findFirstPresentKey(rec, CH_FREQ_KEYS),
+          srKey: findFirstPresentKey(rec, CH_SR_KEYS),
+          polKey: findFirstPresentKey(rec, CH_POL_KEYS),
+          isRadio: objType === 'radio' || undefined,
+        });
+        chEntries.push({ obj: rec, forceRadio: objType === 'radio', arrMetaIdx, origItemIdx: 0 });
+      }
     }
   }
 
@@ -1248,7 +1417,7 @@ function parseSdxJsonOrStream(
   for (let i = 0; i < satEntries.length; i++) {
     const s = satEntries[i];
     const rawName = String(
-      pickFirstProp(s, ['name', 'sat_name', 'SatName', 'satellite_name', 'satelliteName', 'Name', 'title', 's_name', 'n']) || ''
+      pickFirstProp(s, ['name', 'sat_name', 'satName', 'SatName', 'satellite_name', 'satelliteName', 'Name', 'title', 's_name', 'n']) || ''
     );
     const pos = parseSdxOrbitalPos(s);
     const label = cleanDecodedText(rawName) || (pos ? `Satellite ${pos}` : `Satellite ${i + 1}`);
@@ -1264,10 +1433,10 @@ function parseSdxJsonOrStream(
   const tpPositional: Array<{ freq: number; sr: number; polar: Polarization; satId?: string }> = [];
   for (let i = 0; i < tpEntries.length; i++) {
     const t = tpEntries[i];
-    const freq = parseSdxFreq(pickFirstProp(t, ['freq', 'frequency', 'tp_freq', 'Freq', 'Frequency', 'f']));
+    const freq = parseSdxFreq(pickFirstProp(t, CH_FREQ_KEYS));
     if (freq <= 0) continue;
-    const sr = parseSdxSr(pickFirstProp(t, ['sr', 'symbolRate', 'symbol_rate', 'symrate', 'sym_rate', 'SR', 'SymbolRate', 's']));
-    const polar = normalizePolar(String(pickFirstProp(t, ['polar', 'pol', 'polarity', 'polarization', 'Pol', 'Polar', 'p']) ?? 'H'));
+    const sr = parseSdxSr(pickFirstProp(t, CH_SR_KEYS));
+    const polar = normalizePolar(String(pickFirstProp(t, CH_POL_KEYS) ?? 'H'));
     const satRefRaw = pickFirstProp(t, ['sat_id', 'satId', 'satelliteId', 'satellite_id', 'sat_idx', 'satIdx', 'sat_no', 'satNo', 'sat', 'satellite', 's_id']);
     const tpObj = { freq, sr, polar, satId: satRefRaw !== undefined ? String(satRefRaw) : undefined };
     tpPositional.push(tpObj);
@@ -1280,10 +1449,8 @@ function parseSdxJsonOrStream(
   const channels: Channel[] = [];
   let order = 1;
 
-  for (const { obj: item, forceRadio } of chEntries) {
-    const rawName = String(
-      pickFirstProp(item, ['name', 'title', 'prog_name', 'ch_name', 'channel_name', 'service_name', 'ServiceName', 'ProgName', 'ChannelName', 's_name', 'str_name', 'Name', 'Title', 'n']) || ''
-    );
+  for (const { obj: item, forceRadio, arrMetaIdx, origItemIdx } of chEntries) {
+    const rawName = String(pickFirstProp(item, CH_NAME_KEYS) || '');
     const name = cleanDecodedText(rawName);
     if (!name || isLikelySatelliteOnlyName(name)) continue;
 
@@ -1291,7 +1458,7 @@ function parseSdxJsonOrStream(
     const tp = tpRefRaw !== undefined ? tpById.get(String(tpRefRaw)) || tpPositional[Number(tpRefRaw)] : undefined;
 
     const satRefRaw = pickFirstProp(item, ['sat_id', 'satId', 'satelliteId', 'satellite_id', 'sat_idx', 'satIdx', 'sat_no', 'satNo', 'sat', 's_id']);
-    const satNameRaw = pickFirstProp(item, ['satelliteName', 'sat_name', 'SatName', 'satellite', 'satellite_name']);
+    const satNameRaw = pickFirstProp(item, CH_SAT_NAME_KEYS);
 
     let sat: Satellite | undefined;
     if (satRefRaw !== undefined) {
@@ -1301,16 +1468,16 @@ function parseSdxJsonOrStream(
       sat = satById.get(tp.satId) || satPositional[Number(tp.satId)];
     }
     if (!sat && satNameRaw !== undefined) {
-      sat = getOrCreateSatellite(satellites, satByName, String(satNameRaw));
+      sat = getOrCreateSatellite(satellites, satByName, cleanDecodedText(String(satNameRaw)) || String(satNameRaw));
     }
     if (!sat) {
       sat = satPositional[0] || getOrCreateSatellite(satellites, satByName, 'Nilesat 7°W', '7.0°W');
     }
 
-    const freq = parseSdxFreq(pickFirstProp(item, ['freq', 'frequency', 'tp_freq', 'Freq', 'Frequency', 'f'])) || tp?.freq || 0;
-    const srRaw = pickFirstProp(item, ['sr', 'symbolRate', 'symbol_rate', 'symrate', 'sym_rate', 'SR', 'SymbolRate', 's']);
+    const freq = parseSdxFreq(pickFirstProp(item, CH_FREQ_KEYS)) || tp?.freq || 0;
+    const srRaw = pickFirstProp(item, CH_SR_KEYS);
     const sr = srRaw !== undefined ? parseSdxSr(srRaw) : tp?.sr || 27500;
-    const polRaw = pickFirstProp(item, ['polar', 'pol', 'polarity', 'polarization', 'Pol', 'Polar', 'p']);
+    const polRaw = pickFirstProp(item, CH_POL_KEYS);
     const polar = polRaw !== undefined ? normalizePolar(String(polRaw)) : tp?.polar || 'H';
 
     const typeRaw = String(pickFirstProp(item, ['type', 'service_type', 'srv_type', 'tv_radio']) ?? '').toLowerCase();
@@ -1323,12 +1490,21 @@ function parseSdxJsonOrStream(
       /radio|audio|^r$|^2$/.test(typeRaw) ||
       detectType(name) === 'radio';
 
-    const favVal = pickFirstProp(item, ['favorite', 'fav', 'is_fav', 'isFav']);
-    const lockVal = pickFirstProp(item, ['locked', 'lock', 'is_lock', 'isLock']);
-    const scramVal = pickFirstProp(item, ['scrambled', 'scramble', 'cas', 'is_scramble', 'encrypt', 'encrypted']);
+    const favVal = pickFirstProp(item, CH_FAV_KEYS);
+    const lockVal = pickFirstProp(item, CH_LOCK_KEYS);
+    const scramVal = pickFirstProp(item, CH_SCRAM_KEYS);
+    const hdVal = pickFirstProp(item, ['isHd', 'is_hd', 'hd']);
     const sidVal = pickFirstProp(item, ['sid', 'service_id', 'ServiceId']);
     const vpidVal = pickFirstProp(item, ['vpid', 'video_pid', 'VideoPid']);
     const apidVal = pickFirstProp(item, ['apid', 'audio_pid', 'AudioPid']);
+    const sourceOrder = parseOptionalOrderNumber(pickFirstProp(item, CH_ORDER_KEYS));
+
+    const quality: ChannelQuality =
+      typeof item.quality === 'string' && /^(HD|SD|UHD|4K)$/i.test(item.quality)
+        ? (item.quality.toUpperCase() as ChannelQuality)
+        : hdVal === true || hdVal === 1 || hdVal === '1'
+          ? 'HD'
+          : detectQuality(name);
 
     channels.push({
       id: makeId('ch'),
@@ -1341,7 +1517,7 @@ function parseSdxJsonOrStream(
       symbolRate: sr,
       polar,
       type: isRadio ? 'radio' : 'tv',
-      quality: (typeof item.quality === 'string' && /^(HD|SD|UHD|4K)$/i.test(item.quality) ? (item.quality.toUpperCase() as ChannelQuality) : detectQuality(name)),
+      quality,
       category: (typeof item.category === 'string' && item.category.trim() ? item.category.trim() : isRadio ? 'راديو' : guessCategory(name)),
       provider: providerName,
       favorite: favVal === true || favVal === 1 || favVal === '1',
@@ -1350,13 +1526,31 @@ function parseSdxJsonOrStream(
       sid: sidVal !== undefined ? String(sidVal) : undefined,
       vpid: vpidVal !== undefined ? String(vpidVal) : undefined,
       apid: apidVal !== undefined ? String(apidVal) : undefined,
+      sourceOrder,
+      rawRecordRef: `${arrMetaIdx}:${origItemIdx}`,
     });
   }
 
-  return channels.length > 0 ? { satellites, channels } : null;
+  if (channels.length === 0) return null;
+
+  const rawJsonMeta: RawStructuredJsonMeta = {
+    roots,
+    encoding: 'utf-8',
+    hadBom: false,
+    isNdjson,
+    prettyPrint,
+    chArrays,
+    isStandaloneStream: isStandaloneStream || undefined,
+  };
+
+  return { satellites, channels, rawJsonMeta };
 }
 
-function parseJsonOrCsvOrM3u(text: string, ext: string, providerName: string): { satellites: Satellite[]; channels: Channel[] } | null {
+function parseJsonOrCsvOrM3u(
+  text: string,
+  ext: string,
+  providerName: string
+): { satellites: Satellite[]; channels: Channel[]; rawJsonMeta?: RawStructuredJsonMeta } | null {
   const trimmed = text.trim();
   const satellites: Satellite[] = [];
   const satByName = new Map<string, Satellite>();
@@ -1366,32 +1560,52 @@ function parseJsonOrCsvOrM3u(text: string, ext: string, providerName: string): {
   if (ext === 'json' || trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       const parsed = JSON.parse(trimmed);
-      const list = Array.isArray(parsed) ? parsed : parsed?.channels || parsed?.items || [];
+      const isTopArr = Array.isArray(parsed);
+      const listKey = isTopArr ? '' : Array.isArray(parsed?.channels) ? 'channels' : Array.isArray(parsed?.items) ? 'items' : '';
+      const list = isTopArr ? parsed : listKey ? parsed[listKey] : [];
       if (Array.isArray(list) && list.length > 0) {
         const jsonSatById = new Map<string, Satellite>();
-        if (Array.isArray(parsed?.satellites)) {
+        if (!isTopArr && Array.isArray(parsed?.satellites)) {
           for (let si = 0; si < parsed.satellites.length; si++) {
             const s = parsed.satellites[si];
             if (s?.name) {
-              const created = getOrCreateSatellite(satellites, satByName, String(s.name), String(s.position || ''));
+              const created = getOrCreateSatellite(satellites, satByName, cleanDecodedText(String(s.name)) || String(s.name), String(s.position || ''));
               if (s.id !== undefined) jsonSatById.set(String(s.id), created);
               if (s.idx !== undefined) jsonSatById.set(String(s.idx), created);
               jsonSatById.set(String(si), created);
             }
           }
         }
+        const firstObj = list.find((it) => it && typeof it === 'object') as Record<string, unknown> | undefined;
+        const arrMeta: RawJsonChannelArrayMeta = {
+          rootIdx: 0,
+          path: [],
+          key: listKey,
+          nameKey: (firstObj && findFirstPresentKey(firstObj, CH_NAME_KEYS)) || 'name',
+          orderKey: firstObj ? findFirstPresentKey(firstObj, CH_ORDER_KEYS) : undefined,
+          favKey: firstObj ? findFirstPresentKey(firstObj, CH_FAV_KEYS) : undefined,
+          lockKey: firstObj ? findFirstPresentKey(firstObj, CH_LOCK_KEYS) : undefined,
+          scramKey: firstObj ? findFirstPresentKey(firstObj, CH_SCRAM_KEYS) : undefined,
+          satKey: firstObj ? findFirstPresentKey(firstObj, CH_SAT_NAME_KEYS) : undefined,
+          freqKey: firstObj ? findFirstPresentKey(firstObj, CH_FREQ_KEYS) : undefined,
+          srKey: firstObj ? findFirstPresentKey(firstObj, CH_SR_KEYS) : undefined,
+          polKey: firstObj ? findFirstPresentKey(firstObj, CH_POL_KEYS) : undefined,
+        };
         let order = 1;
-        for (const item of list) {
-          const name = cleanDecodedText(String(item?.name || item?.title || ''));
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          if (!item || typeof item !== 'object') continue;
+          const name = cleanDecodedText(String(pickFirstProp(item as Record<string, unknown>, CH_NAME_KEYS) || ''));
           if (!name || isLikelySatelliteOnlyName(name)) continue;
           const refSatId = item?.satelliteId ?? item?.satId ?? item?.sat_id ?? item?.satellite_id;
           const sat =
             (refSatId !== undefined && jsonSatById.get(String(refSatId))) ||
-            getOrCreateSatellite(satellites, satByName, String(item?.satelliteName || item?.satellite || 'Nilesat 7°W'));
+            getOrCreateSatellite(satellites, satByName, cleanDecodedText(String(item?.satelliteName || item?.satellite || 'Nilesat 7°W')) || 'Nilesat 7°W');
           channels.push({
             id: makeId('ch'),
             order: order++,
             name,
+            originalName: name,
             satelliteId: sat.id,
             satelliteName: sat.name,
             frequency: Number(item?.frequency || item?.freq || 11000) || 11000,
@@ -1401,13 +1615,28 @@ function parseJsonOrCsvOrM3u(text: string, ext: string, providerName: string): {
             quality: item?.quality || detectQuality(name),
             category: item?.category || guessCategory(name),
             provider: providerName,
-            favorite: Boolean(item?.favorite),
-            locked: Boolean(item?.locked),
-            scrambled: Boolean(item?.scrambled),
+            favorite: Boolean(item?.favorite ?? item?.fav),
+            locked: Boolean(item?.locked ?? item?.lock),
+            scrambled: Boolean(item?.scrambled ?? item?.scramble),
             sid: item?.sid ? String(item.sid) : undefined,
+            sourceOrder: parseOptionalOrderNumber(pickFirstProp(item as Record<string, unknown>, CH_ORDER_KEYS)),
+            rawRecordRef: `0:${i}`,
           });
         }
-        if (channels.length > 0) return { satellites, channels };
+        if (channels.length > 0) {
+          return {
+            satellites,
+            channels,
+            rawJsonMeta: {
+              roots: [parsed],
+              encoding: 'utf-8',
+              hadBom: false,
+              isNdjson: false,
+              prettyPrint: /\n\s{2,}"/.test(trimmed),
+              chArrays: [arrMeta],
+            },
+          };
+        }
       }
     } catch {
       // Not valid JSON
@@ -2502,14 +2731,16 @@ export function parseReceiverBytes(
       : options.encoding;
 
   let detectedFormat = 'ملف غير معروف';
-  let result: { satellites: Satellite[]; channels: Channel[] } | null = null;
+  let result: { satellites: Satellite[]; channels: Channel[]; rawJsonMeta?: RawStructuredJsonMeta } | null = null;
   let originalText: string | undefined;
   let binaryRecordStride: number | undefined;
   let binaryNameMaxLen: number | undefined;
   let usedEncoding: EncodingOption = chosenEncoding;
 
-  // 1. Try structured text formats first (XML, Enigma2 lamedb/.tv/.radio, SatcoDX, GX SDX Mode 2/2A JSON stream, M3U, CSV/TXT)
+  // 1. Try structured text formats first (XML, Enigma2 lamedb/.tv/.radio, SatcoDX, GX SDX / CHL Chmax JSON stream, M3U, CSV/TXT)
   // Also scan up to 64KB past optional binary wrapper headers for embedded SATCODX / XML / JSON streams!
+  const hasUtf8Bom =
+    workBytes.length >= 3 && workBytes[0] === 0xef && workBytes[1] === 0xbb && workBytes[2] === 0xbf;
   const hasUtf16Bom =
     workBytes.length >= 2 &&
     ((workBytes[0] === 0xff && workBytes[1] === 0xfe) || (workBytes[0] === 0xfe && workBytes[1] === 0xff));
@@ -2519,7 +2750,7 @@ export function parseReceiverBytes(
     const tryStructuredText = (enc: Exclude<EncodingOption, 'auto'>) => {
       const targetSlice = embedded && embedded.offset > 0 ? workBytes.subarray(embedded.offset) : workBytes;
       const txt = decodeBytes(targetSlice, enc);
-      let parsedRes: { satellites: Satellite[]; channels: Channel[] } | null = null;
+      let parsedRes: { satellites: Satellite[]; channels: Channel[]; rawJsonMeta?: RawStructuredJsonMeta } | null = null;
       let fmt = '';
 
       if (embedded?.kind === 'satcodx') {
@@ -2527,10 +2758,19 @@ export function parseReceiverBytes(
         if (parsedRes) fmt = embedded.offset > 0 ? 'SatcoDX (داخل SDX)' : 'SatcoDX';
       } else if (embedded?.kind === 'json') {
         parsedRes = parseSdxJsonOrStream(txt, providerName);
-        if (parsedRes) fmt = embedded.offset > 0 ? 'GX/StarSat SDX (JSON Stream)' : 'SDX JSON';
+        if (parsedRes) {
+          fmt =
+            ext === 'chl'
+              ? 'CHL / Chmax JSON'
+              : embedded.offset > 0
+                ? 'GX/StarSat SDX (JSON Stream)'
+                : ext === 'sdx'
+                  ? 'SDX JSON'
+                  : 'JSON';
+        }
       } else if (embedded?.kind === 'xml') {
         parsedRes = parseXmlFile(txt, providerName);
-        if (parsedRes) fmt = options.profile === 'gx' ? 'GX XML' : 'XML Database';
+        if (parsedRes) fmt = ext === 'chl' ? 'CHL / Chmax XML' : options.profile === 'gx' ? 'GX XML' : 'XML Database';
       }
 
       if (!parsedRes && (options.profile === 'enigma2' || /lamedb/i.test(fileName))) {
@@ -2543,7 +2783,7 @@ export function parseReceiverBytes(
       }
       if (!parsedRes) {
         parsedRes = parseXmlFile(txt, providerName);
-        if (parsedRes) fmt = options.profile === 'gx' ? 'GX XML' : 'XML Database';
+        if (parsedRes) fmt = ext === 'chl' ? 'CHL / Chmax XML' : options.profile === 'gx' ? 'GX XML' : 'XML Database';
       }
       if (!parsedRes) {
         parsedRes = parseSatcoDx(txt, providerName);
@@ -2551,12 +2791,19 @@ export function parseReceiverBytes(
       }
       if (!parsedRes) {
         parsedRes = parseSdxJsonOrStream(txt, providerName);
-        if (parsedRes) fmt = ext === 'sdx' ? 'GX/StarSat SDX (JSON Stream)' : 'JSON';
+        if (parsedRes) {
+          fmt =
+            ext === 'chl'
+              ? 'CHL / Chmax JSON'
+              : ext === 'sdx'
+                ? 'GX/StarSat SDX (JSON Stream)'
+                : 'JSON';
+        }
       }
       // Only allow generic CSV/TSV/TXT parsing on genuinely non-binary text files!
       if (!parsedRes && !binary) {
         parsedRes = parseJsonOrCsvOrM3u(txt, ext, providerName);
-        if (parsedRes) fmt = ext.toUpperCase() || 'قائمة نصية';
+        if (parsedRes) fmt = ext === 'chl' && parsedRes.rawJsonMeta ? 'CHL / Chmax JSON' : ext.toUpperCase() || 'قائمة نصية';
       }
       return parsedRes ? { res: parsedRes, fmt, txt } : null;
     };
@@ -2657,9 +2904,14 @@ export function parseReceiverBytes(
         usedEncoding = bestEnc;
         binaryRecordStride = bestTrial.stride || undefined;
         binaryNameMaxLen = bestTrial.maxNameLen;
-        detectedFormat = unwrapped.decompressed
-          ? `جدول ثنائي مفكوك الضغط (${ext ? '.' + ext : options.profile})`
-          : `جدول ثنائي (${ext ? '.' + ext : options.profile})`;
+        detectedFormat =
+          ext === 'chl'
+            ? unwrapped.decompressed
+              ? 'CHL / Chmax (ثنائي مفكوك الضغط)'
+              : 'CHL / Chmax (ثنائي)'
+            : unwrapped.decompressed
+              ? `جدول ثنائي مفكوك الضغط (${ext ? '.' + ext : options.profile})`
+              : `جدول ثنائي (${ext ? '.' + ext : options.profile})`;
       }
     } else {
       let trial = scanAlignedBinaryTables(workBytes, chosenEncoding, providerName, { minRun: 4 });
@@ -2704,9 +2956,14 @@ export function parseReceiverBytes(
         }
         binaryRecordStride = trial.stride || undefined;
         binaryNameMaxLen = trial.maxNameLen;
-        detectedFormat = unwrapped.decompressed
-          ? `جدول ثنائي مفكوك الضغط (${ext ? '.' + ext : options.profile})`
-          : `جدول ثنائي (${ext ? '.' + ext : options.profile})`;
+        detectedFormat =
+          ext === 'chl'
+            ? unwrapped.decompressed
+              ? 'CHL / Chmax (ثنائي مفكوك الضغط)'
+              : 'CHL / Chmax (ثنائي)'
+            : unwrapped.decompressed
+              ? `جدول ثنائي مفكوك الضغط (${ext ? '.' + ext : options.profile})`
+              : `جدول ثنائي (${ext ? '.' + ext : options.profile})`;
       }
     }
   }
@@ -2743,7 +3000,22 @@ export function parseReceiverBytes(
   }
 
   const strictOriginal = options.preserveOriginalStrictly !== false;
-  const normalizedOriginalChannels = result.channels.map((ch, idx) => ({
+
+  // Preserve original receiver order stably when at least half of channels carry an explicit positive order/number field
+  const orderedCount = result.channels.filter((c) => c.sourceOrder !== undefined && c.sourceOrder > 0).length;
+  const baseChannels =
+    orderedCount >= Math.max(1, Math.ceil(result.channels.length * 0.5))
+      ? result.channels
+          .map((ch, idx) => ({ ch, idx }))
+          .sort((a, b) => {
+            const ao = a.ch.sourceOrder ?? Number.MAX_SAFE_INTEGER;
+            const bo = b.ch.sourceOrder ?? Number.MAX_SAFE_INTEGER;
+            return ao !== bo ? ao - bo : a.idx - b.idx;
+          })
+          .map((e) => e.ch)
+      : result.channels;
+
+  const normalizedOriginalChannels = baseChannels.map((ch, idx) => ({
     ...ch,
     order: idx + 1,
     originalName: ch.originalName ?? ch.name,
@@ -2768,6 +3040,21 @@ export function parseReceiverBytes(
     detectedFormat = `Samsung Smart TV (${detectedFormat})`;
   }
 
+  let rawJsonMeta: RawStructuredJsonMeta | undefined;
+  if (result.rawJsonMeta) {
+    const resolvedEnc: Exclude<EncodingOption, 'auto'> = usedEncoding;
+    const prefixBytes =
+      embedded && embedded.offset > 0 && !unwrapped.decompressed
+        ? workBytes.slice(0, embedded.offset)
+        : undefined;
+    rawJsonMeta = {
+      ...result.rawJsonMeta,
+      encoding: resolvedEnc,
+      hadBom: hasUtf8Bom || hasUtf16Bom,
+      prefixBytes,
+    };
+  }
+
   return {
     fileName,
     fileExtension: ext,
@@ -2780,6 +3067,7 @@ export function parseReceiverBytes(
     warnings,
     rawBytes: originalBytes,
     originalText,
+    rawJsonMeta,
     binaryRecordStride,
     binaryNameMaxLen,
   };

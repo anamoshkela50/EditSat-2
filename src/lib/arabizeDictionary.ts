@@ -439,6 +439,19 @@ function transliterateToken(token: string, dialect: ArabizeDialect): { value: st
   return { value: token, translated: false };
 }
 
+function stripDecorativeWrappers(raw: string): string {
+  return raw
+    // Remove Arabic tatweel / kashida presentation variants
+    .replace(/[\u0640\uFE70-\uFE73]+/g, '')
+    // Remove decorative brackets, quotes, ornaments (keep inner text intact)
+    .replace(/[«»﴿﴾۩۞★☆◆◇●♥►◄♪♫•\[\]{}]/g, ' ')
+    // Strip repeated outer parentheses like "(( اسم القناة ))"
+    .replace(/^\s*\(+\s*/, '')
+    .replace(/\s*\)+\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
  * Strips trailing HD/FHD/UHD/SD/4K/TV suffixes, translates the base name using
  * dictionary matches plus letter-by-letter Arabic transliteration for acronyms
@@ -448,7 +461,7 @@ export function arabizeWithDictionary(
   rawName: string,
   dialect: ArabizeDialect = 'egyptian'
 ): string | null {
-  const original = rawName.trim();
+  const original = stripDecorativeWrappers(rawName.trim());
   if (!original) return null;
   // Already primarily Arabic -> skip
   const arabicChars = (original.match(/[\u0600-\u06FF]/g) || []).length;
@@ -525,7 +538,7 @@ export function getSmartSortRank(
     return { rank: 120, category: 'راديو' };
   }
 
-  const n = name.toLowerCase().trim();
+  const n = stripDecorativeWrappers(name).toLowerCase().trim();
 
   // Check specific sub-genres BEFORE broad network keywords (e.g., "الجزيرة الوثائقية", "ON دراما", "CBC سفرة", "beIN Sports الإخبارية")
   // 8. الوثائقية والعلمية (151-165)
@@ -538,8 +551,8 @@ export function getSmartSortRank(
     return { rank: 90, category: 'طبخ وأسرة' };
   }
 
-  // 10. الأغاني والموسيقى (176+)
-  if (/أغاني|اغاني|أغانى|موسيقى|موسيقي|music|مزيكا|mazzika|وناسة|wanasah|روتانا\s*موسيقى|روتانا\s*كليب|rotana\s*music|rotana\s*clip|كليب|clip|شعبيات|شعبي|مولد|hits|طرب|tarab|ميوزك|أرابيكا|arabica|فري\s*تي\s*في|free\s*tv|ميلودي\s*هيتس|melody\s*hits|غنوة|غناء|نغم/.test(n)) {
+  // 10. الأغاني والموسيقى (176+) — keep وناسة بيبي in kids!
+  if (!/وناسة\s*بيبي|وناسه\s*بيبي|baby/.test(n) && /أغاني|اغاني|أغانى|موسيقى|موسيقي|music|مزيكا|mazzika|وناسة|وناسه|wanasah|روتانا\s*موسيقى|روتانا\s*كليب|rotana\s*music|rotana\s*clip|كليب|clip|شعبيات|شعبي|مولد|hits|طرب|tarab|ميوزك|أرابيكا|arabica|فري\s*تي\s*في|free\s*tv|ميلودي\s*هيتس|melody\s*hits|غنوة|غناء|نغم/.test(n)) {
     return { rank: 100, category: 'أغاني' };
   }
 
@@ -549,7 +562,7 @@ export function getSmartSortRank(
   }
 
   // 3. الأطفال والكرتون (31-45)
-  if (/سبيستون|spacetoon|mbc\s*3|ام\s*بي\s*سي\s*3|إم\s*بي\s*سي\s*3|طيور|toyor|كراميش|karameesh|سي\s*ان\s*(?!ان)|كرتون|cartoon|\bcn\b(?!\s*news)|أطفال|اطفال|kids|baby|بيبي|ماجد|majid|ميكي|mickey|بطوط|توم|ديزني|disney|براعم|baraem|جيم|jeem|نيكلوديون|nick|بوب|pop|أجيال|ajyal|هدهد|hodhod|سمسم|semsem|كوكيز|كوكي|طها|taha|كيدز/.test(n)) {
+  if (/سبيستون|spacetoon|mbc\s*3|mbc\s*الثالث|الثالثة|الثالثه|ام\s*بي\s*سي\s*3|إم\s*بي\s*سي\s*3|ام\s*بي\s*سي\s*الثالث|إم\s*بي\s*سي\s*الثالث|طيور|toyor|كراميش|karameesh|سي\s*ان\s*(?!ان)|cn\s*بالعرب|كرتون|كارتون|cartoon|\bcn\b(?!\s*news)|أطفال|اطفال|يمن\s*أطفال|يمن\s*اطفال|kids|baby|بيبي|وناسة\s*بيبي|وناسه\s*بيبي|ماجد|majid|ميكي|mickey|بطوط|توم|ديزني|disney|براعم|baraem|جيم|jeem|نيكلوديون|nick|بوب|pop|أجيال|ajyal|هدهد|hodhod|سمسم|semsem|كوكيز|كوكي|طها|taha|كيدز|فور\s*كيدز|5\s*كيدز/.test(n)) {
     return { rank: 30, category: 'أطفال' };
   }
 

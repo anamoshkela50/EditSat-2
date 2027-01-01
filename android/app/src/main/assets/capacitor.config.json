@@ -1,0 +1,12 @@
+{
+	"appId": "com.editsat.app",
+	"appName": "EditSat",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https",
+		"cleartext": false
+	},
+	"android": {
+		"allowMixedContent": false
+	}
+}
