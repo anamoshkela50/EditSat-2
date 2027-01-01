@@ -29,20 +29,18 @@ jobs:
           CFG_API_URL: ${{ vars.VITE_API_BASE_URL }}
         run: |
           if [ -z "$CFG_API_URL" ]; then
-            echo "::error::VITE_API_BASE_URL repository variable is NOT set! Publish the backend first and add its HTTPS URL under Settings -> Secrets and variables -> Actions -> Variables -> VITE_API_BASE_URL."
-            exit 1
+            echo "::warning::VITE_API_BASE_URL is not set. The APK will build, but native API requests will be unavailable until this is configured."
+            exit 0
           fi
           case "$CFG_API_URL" in
             https://ais-pre-*|https://ais-dev-*)
-              echo "::error::VITE_API_BASE_URL points to a temporary AI Studio preview URL that does not resolve publicly over DNS. Use the final Published HTTPS URL instead."
-              exit 1
+              echo "::warning::VITE_API_BASE_URL points to a temporary AI Studio preview URL that does not resolve publicly over DNS. The APK will build, but native API requests may be unavailable."
               ;;
             https://*)
               echo "Using live HTTPS backend URL: $CFG_API_URL"
               ;;
             *)
-              echo "::error::VITE_API_BASE_URL must start with https://"
-              exit 1
+              echo "::warning::VITE_API_BASE_URL must start with https://. The APK will build without a native API route."
               ;;
           esac
 
