@@ -3,6 +3,7 @@ import { CheckCircle2, Download, RefreshCw, ShieldAlert, Sparkles, X } from 'luc
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
 import { isNativeCapacitorRuntime } from '../lib/apiBridge';
+import { isStandaloneApkMode } from '../lib/localApkAuth';
 import {
   APP_VERSION,
   compareVersions,
@@ -95,6 +96,7 @@ function pickNewerNotice(a: AppUpdateNotice | null, b: AppUpdateNotice | null): 
 }
 
 async function fetchServerAppUpdate(): Promise<AppUpdateNotice | null> {
+  if (isStandaloneApkMode()) return null;
   try {
     const resp = await fetch(`/api/app-update?t=${Date.now()}`, {
       method: 'GET',

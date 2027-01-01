@@ -96,6 +96,16 @@ import {
   restorePersistentSession,
   savePersistentSession,
 } from './lib/deviceAuth';
+import {
+  clearLocalOwnerSession,
+  hasActiveLocalSessionToken,
+  isLocalApkToken,
+  isStandaloneApkMode,
+  loadLocalApkConfigOverride,
+  saveLocalApkConfigOverride,
+  updateLocalCode,
+  verifyLocalCode,
+} from './lib/localApkAuth';
 import { APP_VERSION } from './lib/appVersion';
 import { auth, db, googleProvider, isOwnerEmail, testConnection } from './lib/firebase';
 import {
@@ -458,6 +468,22 @@ export default function App() {
         // fall back to default config offline
       }
 
+      if (isStandaloneApkMode()) {
+        const localOverride = loadLocalApkConfigOverride();
+        if (localOverride) {
+          setConfig((prev) => ({
+            ...prev,
+            ...localOverride,
+            navLabels: {
+              ...DEFAULT_APP_CONFIG.navLabels,
+              ...(prev.navLabels || {}),
+              ...(localOverride.navLabels || {}),
+            },
+          }));
+          if (localOverride.defaultViewMode) setViewMode(localOverride.defaultViewMode);
+        }
+      }
+
       try {
         const fwSnap = await getDocs(query(collection(db, 'pinnedFirmware'), limit(50)));
         const fwList: FirmwareItem[] = [];
@@ -485,25 +511,30 @@ export default function App() {
 
     fetchGlobalData();
 
-    fetch('/api/owner/me', { credentials: 'include' })
-      .then((r) => (r.ok ? r.json() : { authenticated: false }))
-      .then((data: { authenticated?: boolean }) => {
-        const active = Boolean(data?.authenticated);
-        ownerCookieAuthRef.current = active;
-        setOwnerCookieAuth(active);
-        if (active) {
-          setSession((prev) => {
-            if (prev?.mode === 'owner') return prev;
-            if (prev?.mode === 'code') return prev;
-            return { mode: 'owner', label: 'المالك' };
-          });
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        ownerCheckDoneRef.current = true;
-        setOwnerCheckDone(true);
-      });
+    if (isStandaloneApkMode()) {
+      ownerCheckDoneRef.current = true;
+      setOwnerCheckDone(true);
+    } else {
+      fetch('/api/owner/me', { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : { authenticated: false }))
+        .then((data: { authenticated?: boolean }) => {
+          const active = Boolean(data?.authenticated);
+          ownerCookieAuthRef.current = active;
+          setOwnerCookieAuth(active);
+          if (active) {
+            setSession((prev) => {
+              if (prev?.mode === 'owner') return prev;
+              if (prev?.mode === 'code') return prev;
+              return { mode: 'owner', label: 'المالك' };
+            });
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          ownerCheckDoneRef.current = true;
+          setOwnerCheckDone(true);
+        });
+    }
 
     const unsub = onAuthStateChanged(auth, (user) => {
       if (user && user.emailVerified && isOwnerEmail(user.email)) {
@@ -571,6 +602,36 @@ export default function App() {
 
         const phone = await computePhoneIdentity();
         const localMeta = loadLocalPasskeyMeta();
+
+        if (isStandaloneApkMode()) {
+          const localRes = verifyLocalCode({
+            codeHash: saved.codeHash,
+            deviceId: phone.deviceId,
+            deviceFingerprint: phone.deviceFingerprint,
+            deviceLabel: phone.deviceLabel,
+          });
+          if (localRes.found && localRes.ok) {
+            const r = localRes.record;
+            const refreshedSession: AuthSession = {
+              mode: 'code',
+              label: r.label || saved.label || 'مستخدم',
+              codeHash: saved.codeHash,
+              mask: r.mask || saved.mask || '••••',
+              expiresAt: r.expiresAt ?? null,
+              durationDays: typeof r.durationDays === 'number' ? r.durationDays : null,
+              receiverType: r.receiverType || saved.receiverType || 'الكل',
+              deviceLabel: phone.deviceLabel || r.deviceLabel || saved.deviceLabel,
+              passkeyEnabled: Boolean(
+                r.passkeyCredId &&
+                  localMeta?.codeHash === saved.codeHash &&
+                  localMeta.credId === r.passkeyCredId
+              ),
+            };
+            setSession(refreshedSession);
+            savePersistentSession(refreshedSession);
+          }
+          return;
+        }
 
         // Check server-side owner vault first (no Google sync required)
         const vaultResp = await fetch('/api/codes/verify', {
@@ -693,7 +754,10 @@ export default function App() {
     session.ownerUid === verifiedOwnerUid;
 
   const isOwnerPanelUnlocked =
-    session?.mode === 'owner' && (isOwner || Boolean(ownerToken) || ownerCookieAuth);
+    session?.mode === 'owner' &&
+    (isOwner ||
+      Boolean(ownerToken && (!isLocalApkToken(ownerToken) || hasActiveLocalSessionToken(ownerToken))) ||
+      ownerCookieAuth);
 
   // History-aware workspace updater
   const commitWorkspace = useCallback(
@@ -825,11 +889,14 @@ export default function App() {
       setOwnerToken(null);
       ownerCookieAuthRef.current = false;
       setOwnerCookieAuth(false);
-      await fetch('/api/owner/logout', {
-        method: 'POST',
-        credentials: 'include',
-        headers: tok ? { Authorization: `Bearer ${tok}` } : undefined,
-      }).catch(() => {});
+      clearLocalOwnerSession();
+      if (!isStandaloneApkMode() && !isLocalApkToken(tok)) {
+        await fetch('/api/owner/logout', {
+          method: 'POST',
+          credentials: 'include',
+          headers: tok ? { Authorization: `Bearer ${tok}` } : undefined,
+        }).catch(() => {});
+      }
       await signOut(auth).catch(() => {});
       setVerifiedOwnerUid(null);
     }
@@ -860,26 +927,37 @@ export default function App() {
         return;
       }
       const phone = await computePhoneIdentity();
-      const vaultResp = await fetch('/api/codes/passkey', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          codeHash: session.codeHash,
-          deviceFingerprint: phone.deviceFingerprint,
-          passkeyCredId: res.meta.credId,
-          passkeyLabel: res.meta.label,
-        }),
-      }).catch(() => null);
-      const vaultData = vaultResp ? ((await vaultResp.json().catch(() => ({}))) as { found?: boolean }) : {};
-      if (!vaultData.found) {
-        await updateDoc(doc(db, 'accessCodes', session.codeHash), {
+      if (isStandaloneApkMode()) {
+        updateLocalCode(session.codeHash, {
           deviceId: phone.deviceId,
           deviceFingerprint: phone.deviceFingerprint,
           deviceLabel: phone.deviceLabel,
           passkeyCredId: res.meta.credId,
           passkeyLabel: res.meta.label,
-          lastUsedAt: serverTimestamp(),
+          lastUsedAt: new Date().toISOString(),
         });
+      } else {
+        const vaultResp = await fetch('/api/codes/passkey', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codeHash: session.codeHash,
+            deviceFingerprint: phone.deviceFingerprint,
+            passkeyCredId: res.meta.credId,
+            passkeyLabel: res.meta.label,
+          }),
+        }).catch(() => null);
+        const vaultData = vaultResp ? ((await vaultResp.json().catch(() => ({}))) as { found?: boolean }) : {};
+        if (!vaultData.found) {
+          await updateDoc(doc(db, 'accessCodes', session.codeHash), {
+            deviceId: phone.deviceId,
+            deviceFingerprint: phone.deviceFingerprint,
+            deviceLabel: phone.deviceLabel,
+            passkeyCredId: res.meta.credId,
+            passkeyLabel: res.meta.label,
+            lastUsedAt: serverTimestamp(),
+          });
+        }
       }
       const nextSession: AuthSession = { ...session, passkeyEnabled: true, deviceLabel: phone.deviceLabel };
       setSession(nextSession);
@@ -893,6 +971,22 @@ export default function App() {
   }, [session, config.appName, showToast]);
 
   const handleSaveConfig = async (next: AppConfig) => {
+    if (isStandaloneApkMode() && isOwnerPanelUnlocked) {
+      saveLocalApkConfigOverride(next);
+      setConfig(next);
+      if (next.autoAddDevChannel) {
+        setChannels((prev) =>
+          ensureDeveloperChannelOnSatellites(
+            prev,
+            satellites,
+            next.developerChannelName,
+            next.developerName,
+            true
+          )
+        );
+      }
+      return;
+    }
     if (!isOwner || !session?.ownerUid) return;
     await setDoc(doc(db, 'appConfig', 'main'), {
       appName: next.appName.slice(0, 60),

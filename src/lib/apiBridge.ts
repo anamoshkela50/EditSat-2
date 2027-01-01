@@ -118,7 +118,7 @@ export function installNativeApiBridge(): void {
           new Response(
             JSON.stringify({
               error:
-                'أدخل رابط الخادم المنشور (HTTPS) بالأسفل أو اضبط VITE_API_BASE_URL وأعد بناء APK.',
+                'هذه الميزة السحابية تتطلب ربط التطبيق برابط خادم عام (HTTPS) من خيار «ربط خادم (اختياري)» في دخول المالك.',
               code: 'API_BASE_URL_MISSING',
             }),
             {

@@ -17,6 +17,14 @@ import {
   isNativeCapacitorRuntime,
   saveNativeApiBaseUrl,
 } from '../lib/apiBridge';
+import {
+  hasLocalOwnerPassword,
+  isStandaloneApkMode,
+  setupLocalOwnerPassword,
+  updateLocalCode,
+  verifyLocalCode,
+  verifyLocalOwnerPassword,
+} from '../lib/localApkAuth';
 import { APP_VERSION } from '../lib/appVersion';
 import { auth, db, googleProvider, isOwnerEmail } from '../lib/firebase';
 import { maskAccessCode, normalizeAccessCode, sha256Hex } from '../lib/utils';
@@ -74,7 +82,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [apiReady, setApiReady] = useState(() => isNativeApiConfigured());
   const [serverUrlDraft, setServerUrlDraft] = useState('');
   const [serverUrlSaving, setServerUrlSaving] = useState(false);
+  const [showServerUrlBox, setShowServerUrlBox] = useState(false);
   const isNativeApk = isNativeCapacitorRuntime();
+  const standaloneApk = isNativeApk && !apiReady;
 
   const tapCountRef = useRef(0);
   const tapTimerRef = useRef<number | null>(null);
@@ -100,12 +110,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         if (m) setPasskeyMeta(m);
       })
       .catch(() => {});
-    fetch('/api/owner/passkey-status', { credentials: 'include' })
-      .then((r) => r.json())
-      .then((d: { registered?: boolean }) => {
-        setOwnerPasskeyRegistered(Boolean(d?.registered));
-      })
-      .catch(() => {});
+    if (!isStandaloneApkMode()) {
+      fetch('/api/owner/passkey-status', { credentials: 'include' })
+        .then((r) => r.json())
+        .then((d: { registered?: boolean }) => {
+          setOwnerPasskeyRegistered(Boolean(d?.registered));
+        })
+        .catch(() => {});
+    }
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'o') {
@@ -123,6 +135,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   useEffect(() => {
     if (!showOwnerAccess) return;
+    if (standaloneApk) {
+      setOwnerStatus(hasLocalOwnerPassword() ? 'ready' : 'unset');
+      return;
+    }
     let cancelled = false;
     setOwnerStatus('loading');
     fetch('/api/owner/status', { credentials: 'include' })
@@ -137,7 +153,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [showOwnerAccess]);
+  }, [showOwnerAccess, standaloneApk]);
 
   const verifyAndCompleteCodeLogin = async (
     codeHash: string,
@@ -148,40 +164,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     const phone = await computePhoneIdentity();
     const localMeta = loadLocalPasskeyMeta();
 
-    // 1) Check server-side owner codes vault first (no Google sync required)
-    try {
-      const vaultResp = await fetch('/api/codes/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          codeHash,
-          deviceId: phone.deviceId,
-          deviceFingerprint: phone.deviceFingerprint,
-          deviceLabel: phone.deviceLabel,
-          verifiedPasskeyCredId: options?.verifiedPasskeyCredId || '',
-        }),
+    // 1) In standalone APK mode (no external server), verify against local device vault first
+    if (isStandaloneApkMode()) {
+      const localRes = verifyLocalCode({
+        codeHash,
+        deviceId: phone.deviceId,
+        deviceFingerprint: phone.deviceFingerprint,
+        deviceLabel: phone.deviceLabel,
+        verifiedPasskeyCredId: options?.verifiedPasskeyCredId,
       });
-      const vaultData = (await vaultResp.json().catch(() => ({}))) as {
-        found?: boolean;
-        ok?: boolean;
-        error?: string;
-        record?: {
-          codeHash: string;
-          mask?: string;
-          label?: string;
-          expiresAt?: string | null;
-          durationDays?: number | null;
-          receiverType?: string;
-          deviceLabel?: string;
-          passkeyCredId?: string;
-        };
-      };
-      if (vaultData.found) {
-        if (!vaultData.ok || !vaultData.record) {
-          setError(vaultData.error || 'كود الدخول غير صالح.');
+      if (localRes.found) {
+        if (!localRes.ok) {
+          setError(localRes.error);
           return false;
         }
-        const rec = vaultData.record;
+        const rec = localRes.record;
         let passkeyActive = Boolean(
           options?.verifiedPasskeyCredId ||
             (rec.passkeyCredId && localMeta?.codeHash === codeHash && localMeta.credId === rec.passkeyCredId)
@@ -196,22 +193,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 appName: config.appName || 'EditSat',
               });
               if (bioRes.ok) {
-                await fetch('/api/codes/passkey', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    codeHash,
-                    deviceFingerprint: phone.deviceFingerprint,
-                    passkeyCredId: bioRes.meta.credId,
-                    passkeyLabel: bioRes.meta.label,
-                  }),
-                }).catch(() => {});
+                updateLocalCode(codeHash, {
+                  passkeyCredId: bioRes.meta.credId,
+                  passkeyLabel: bioRes.meta.label,
+                });
                 setPasskeyMeta(bioRes.meta);
                 passkeyActive = true;
               }
             }
           } catch {
-            // Proceed into app even if user cancels or browser blocks WebAuthn
+            // proceed even if biometric prompt canceled
           }
         }
         onAuthenticated({
@@ -227,8 +218,89 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         });
         return true;
       }
-    } catch {
-      // Fall through to legacy Firestore lookup if vault endpoint is unreachable
+    } else {
+      // 1) Check server-side owner codes vault first (no Google sync required)
+      try {
+        const vaultResp = await fetch('/api/codes/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            codeHash,
+            deviceId: phone.deviceId,
+            deviceFingerprint: phone.deviceFingerprint,
+            deviceLabel: phone.deviceLabel,
+            verifiedPasskeyCredId: options?.verifiedPasskeyCredId || '',
+          }),
+        });
+        const vaultData = (await vaultResp.json().catch(() => ({}))) as {
+          found?: boolean;
+          ok?: boolean;
+          error?: string;
+          record?: {
+            codeHash: string;
+            mask?: string;
+            label?: string;
+            expiresAt?: string | null;
+            durationDays?: number | null;
+            receiverType?: string;
+            deviceLabel?: string;
+            passkeyCredId?: string;
+          };
+        };
+        if (vaultData.found) {
+          if (!vaultData.ok || !vaultData.record) {
+            setError(vaultData.error || 'كود الدخول غير صالح.');
+            return false;
+          }
+          const rec = vaultData.record;
+          let passkeyActive = Boolean(
+            options?.verifiedPasskeyCredId ||
+              (rec.passkeyCredId && localMeta?.codeHash === codeHash && localMeta.credId === rec.passkeyCredId)
+          );
+          if (!options?.verifiedPasskeyCredId && !rec.passkeyCredId) {
+            try {
+              const supported = bioSupported || (await isBiometricSupported());
+              if (supported) {
+                const bioRes = await registerPhoneBiometric({
+                  codeHash,
+                  userLabel: rec.label || 'مستخدم',
+                  appName: config.appName || 'EditSat',
+                });
+                if (bioRes.ok) {
+                  await fetch('/api/codes/passkey', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      codeHash,
+                      deviceFingerprint: phone.deviceFingerprint,
+                      passkeyCredId: bioRes.meta.credId,
+                      passkeyLabel: bioRes.meta.label,
+                    }),
+                  }).catch(() => {});
+                  setPasskeyMeta(bioRes.meta);
+                  passkeyActive = true;
+                }
+              }
+            } catch {
+              // Proceed into app even if user cancels or browser blocks WebAuthn
+            }
+          }
+          onAuthenticated({
+            mode: 'code',
+            label: rec.label || 'مستخدم',
+            codeHash,
+            mask: rec.mask || fallbackMask,
+            expiresAt: rec.expiresAt ?? null,
+            durationDays: typeof rec.durationDays === 'number' ? rec.durationDays : null,
+            receiverType: rec.receiverType || 'الكل',
+            deviceLabel: phone.deviceLabel || rec.deviceLabel,
+            passkeyEnabled: passkeyActive,
+          });
+          return true;
+        }
+      } catch {
+        // Fall through to legacy Firestore lookup if vault endpoint is unreachable
+      }
     }
 
     // 2) Seamless fallback for older Firestore-stored codes
@@ -345,6 +417,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const handleOwnerBiometricLogin = async () => {
     setError('');
+    if (standaloneApk) {
+      setError('بصمة المالك تتطلب ربط التطبيق بخادم أو استخدامها من المتصفح. يمكنك الدخول فوراً بكلمة مرور المالك.');
+      return;
+    }
     if (!ownerPasskeyRegistered) {
       setError(
         bioSupported
@@ -385,6 +461,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         return;
       }
       setApiReady(true);
+      setShowServerUrlBox(false);
       setOwnerStatus(data?.source === 'unset' || data?.configured === false ? 'unset' : 'ready');
     } catch {
       setError('تعذّر الوصول إلى الرابط. تأكد من أنه يعمل على الإنترنت ويبدأ بـ https://');
@@ -504,10 +581,31 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }
     }
 
-    if (!isNativeApiConfigured()) {
-      setError(
-        'لم يتم ضبط رابط الخادم المنشور (VITE_API_BASE_URL) في هذه النسخة. انشر الخادم أولاً ثم أعد بناء APK.'
-      );
+    // Standalone APK mode: verify/set PBKDF2-salted owner password locally on device with zero server requests
+    if (standaloneApk) {
+      setOwnerLoading(true);
+      try {
+        const res =
+          ownerStatus === 'unset'
+            ? await setupLocalOwnerPassword(pw)
+            : await verifyLocalOwnerPassword(pw);
+        if (!res.ok) {
+          setError(res.error);
+          return;
+        }
+        setOwnerStatus('ready');
+        setOwnerPassword('');
+        setOwnerConfirmPassword('');
+        onAuthenticated(
+          {
+            mode: 'owner',
+            label: 'المالك',
+          },
+          res.token
+        );
+      } finally {
+        setOwnerLoading(false);
+      }
       return;
     }
 
@@ -640,15 +738,38 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
           {showOwnerAccess && (
             <form onSubmit={handleOwnerPasswordSubmit} className="mt-4 pt-4 border-t border-[var(--sat-border)] space-y-3">
-              <div className="flex items-center gap-1.5 text-sm font-bold sat-text-primary">
-                <ShieldCheck className="w-4 h-4" />
-                <span>{ownerStatus === 'unset' ? 'إعداد باسورد المالك' : 'دخول المالك'}</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-sm font-bold sat-text-primary">
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>
+                    {ownerStatus === 'unset'
+                      ? standaloneApk
+                        ? 'تعيين باسورد المالك على الهاتف'
+                        : 'إعداد باسورد المالك'
+                      : 'دخول المالك'}
+                  </span>
+                </div>
+                {standaloneApk && (
+                  <button
+                    type="button"
+                    onClick={() => setShowServerUrlBox((v) => !v)}
+                    className="text-[11px] font-semibold text-[var(--sat-text-muted)] hover:underline cursor-pointer"
+                  >
+                    {showServerUrlBox ? 'إخفاء الربط' : 'ربط خادم (اختياري)'}
+                  </button>
+                )}
               </div>
 
-              {isNativeApk && !apiReady && (
-                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 space-y-2">
-                  <div className="text-xs font-bold text-amber-800 dark:text-amber-300 leading-relaxed">
-                    لربط نسخة الأندرويد بالخادم بدون إعادة بناء APK، الصق رابط النشر العام (`https://...`):
+              {standaloneApk && ownerStatus === 'unset' && (
+                <p className="text-xs text-[var(--sat-text-muted)] leading-relaxed">
+                  اختر باسورد المالك مرة واحدة ليُحفظ مشفّراً على هذا الهاتف ويعمل فوراً بدون الحاجة لخادم.
+                </p>
+              )}
+
+              {standaloneApk && showServerUrlBox && (
+                <div className="rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] p-3 space-y-2">
+                  <div className="text-xs font-semibold text-[var(--sat-text)] leading-relaxed">
+                    للمزامنة السحابية لاحقاً، أدخل رابط الخادم العام (يبدأ بـ https://):
                   </div>
                   <div className="flex gap-2">
                     <input

@@ -54,6 +54,21 @@ import {
 } from '../lib/utils';
 import { computeCountdown } from '../lib/channelOps';
 import { matchesCodeSearch, normalizeSearchDigits, registerOwnerPasskey } from '../lib/deviceAuth';
+import {
+  addLocalCodes,
+  bulkDeleteLocalCodes,
+  bulkExtendLocalCodes,
+  changeLocalOwnerPassword,
+  deleteLocalCode,
+  hasLocalOwnerPassword,
+  isLocalApkToken,
+  isStandaloneApkMode,
+  listLocalCodes,
+  setupLocalOwnerPassword,
+  unlinkAllLocalCodes,
+  updateLocalCode,
+  verifyLocalOwnerPassword,
+} from '../lib/localApkAuth';
 import { OwnerUpdatesPanel } from './OwnerUpdatesPanel';
 import {
   DEFAULT_APP_CONFIG,
@@ -179,6 +194,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const [confirmUnlinkAll, setConfirmUnlinkAll] = useState(false);
   const [unlinkingAll, setUnlinkingAll] = useState(false);
   const canEditPassword = Boolean(ownerToken || ownerSessionReady);
+  const localApkMode = isStandaloneApkMode() || isLocalApkToken(ownerToken);
 
   // Owner biometric passkey state
   const [ownerPasskeyRegistered, setOwnerPasskeyRegistered] = useState(false);
@@ -237,8 +253,14 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       const nextVaultSet = new Set<string>();
       const nextFsSet = new Set<string>();
 
-      // 1) Always load from server-side Owner Vault (NO Google sync needed!)
-      if (canEditPassword) {
+      // 1) In standalone APK mode (no external server), load directly from local device vault
+      if (localApkMode) {
+        for (const c of listLocalCodes()) {
+          nextVaultSet.add(c.codeHash);
+          byHash.set(c.codeHash, c);
+        }
+      } else if (canEditPassword) {
+        // 1) Always load from server-side Owner Vault (NO Google sync needed!)
         try {
           const resp = await ownerApiFetch('/api/owner/codes');
           if (resp.ok) {
@@ -326,7 +348,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         }
       }
 
-      if (canEditPassword && missingInVault.length > 0) {
+      if (!localApkMode && canEditPassword && missingInVault.length > 0) {
         try {
           const impResp = await ownerApiFetch('/api/owner/codes/import', {
             method: 'POST',
@@ -364,7 +386,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     } finally {
       setLoadingCodes(false);
     }
-  }, [canEditPassword, hasFirebaseOwnerAuth, ownerApiFetch, onToast]);
+  }, [canEditPassword, hasFirebaseOwnerAuth, localApkMode, ownerApiFetch, onToast]);
 
   useEffect(() => {
     loadCodes().catch(() => {
@@ -373,6 +395,11 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   }, [loadCodes, onToast]);
 
   useEffect(() => {
+    if (localApkMode) {
+      setPwSource(hasLocalOwnerPassword() ? 'store' : 'unset');
+      setOwnerPasskeyRegistered(false);
+      return;
+    }
     let cancelled = false;
     fetch('/api/owner/status', { credentials: 'include' })
       .then((r) => r.json())
@@ -391,7 +418,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [localApkMode]);
 
   const handlePasswordAction = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -408,6 +435,19 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       }
       setPwSaving(true);
       try {
+        if (localApkMode) {
+          const res = await setupLocalOwnerPassword(p);
+          if (!res.ok) {
+            setPwMessage({ type: 'error', text: res.error });
+            return;
+          }
+          onOwnerTokenIssued?.(res.token);
+          setPwSource('store');
+          setNewPw('');
+          setConfirmPw('');
+          setPwMessage({ type: 'success', text: 'تم تعيين باسورد المالك محلياً على الهاتف بنجاح.' });
+          return;
+        }
         const resp = await fetch('/api/owner/setup', {
           method: 'POST',
           credentials: 'include',
@@ -440,6 +480,17 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       }
       setPwSaving(true);
       try {
+        if (localApkMode) {
+          const res = await verifyLocalOwnerPassword(cur);
+          if (!res.ok) {
+            setPwMessage({ type: 'error', text: res.error });
+            return;
+          }
+          onOwnerTokenIssued?.(res.token);
+          setCurrentPw('');
+          setPwMessage({ type: 'success', text: 'تم التحقق. يمكنك الآن تغيير الباسورد.' });
+          return;
+        }
         const resp = await fetch('/api/owner/login', {
           method: 'POST',
           credentials: 'include',
@@ -478,6 +529,20 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     }
     setPwSaving(true);
     try {
+      if (localApkMode) {
+        const res = await changeLocalOwnerPassword(cur, nxt);
+        if (!res.ok) {
+          setPwMessage({ type: 'error', text: res.error });
+          return;
+        }
+        onOwnerTokenIssued?.(res.token);
+        setCurrentPw('');
+        setNewPw('');
+        setConfirmPw('');
+        setPwMessage({ type: 'success', text: 'تم تحديث باسورد المالك محلياً على الهاتف بنجاح.' });
+        onToast('تم تغيير باسورد المالك.', 'success');
+        return;
+      }
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (ownerToken) headers.Authorization = `Bearer ${ownerToken}`;
       const resp = await fetch('/api/owner/change-password', {
@@ -510,6 +575,13 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
 
   const handleRegisterOwnerPasskey = async () => {
     setOwnerPasskeyMsg(null);
+    if (localApkMode) {
+      setOwnerPasskeyMsg({
+        type: 'error',
+        text: 'بصمة المدير تتطلب ربط التطبيق بخادم خارجي أو استخدامها من المتصفح.',
+      });
+      return;
+    }
     if (!canEditPassword) {
       setOwnerPasskeyMsg({ type: 'error', text: 'أدخل باسورد المالك أولاً لتفعيل البصمة.' });
       return;
@@ -577,6 +649,37 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         createdPlain.push(plain);
       }
 
+      if (localApkMode) {
+        const localItems: AccessCodeRecord[] = payloadCodes.map((item) => ({
+          codeHash: String(item.codeHash),
+          plainCode: String(item.plainCode || ''),
+          mask: String(item.mask || ''),
+          label: String(item.label || 'مستخدم'),
+          active: true,
+          expiresAt: (item.expiresAt as string | null) ?? null,
+          deviceId: '',
+          deviceFingerprint: '',
+          deviceLabel: '',
+          passkeyCredId: '',
+          passkeyLabel: '',
+          boundIp: '',
+          lastIp: '',
+          receiverType: String(item.receiverType || 'الكل'),
+          durationDays: typeof item.durationDays === 'number' ? item.durationDays : null,
+          renewCount: 0,
+          lastRenewedAt: null,
+          lastUsedAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          createdBy: 'local-owner',
+        }));
+        addLocalCodes(localItems);
+        setGeneratedBatch(createdPlain);
+        onToast(`تم إنشاء ${createdPlain.length} كود وحفظها محلياً على هذا الهاتف.`, 'success');
+        await loadCodes();
+        return;
+      }
+
       if (canEditPassword) {
         const resp = await ownerApiFetch('/api/owner/codes', {
           method: 'POST',
@@ -635,7 +738,9 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const handleToggleActive = async (rec: AccessCodeRecord) => {
     const nextActive = !rec.active;
     try {
-      if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
+      if (localApkMode && vaultHashesRef.current.has(rec.codeHash)) {
+        updateLocalCode(rec.codeHash, { active: nextActive });
+      } else if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
         const resp = await ownerApiFetch(`/api/owner/codes/${rec.codeHash}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -662,7 +767,16 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
 
   const handleResetDevice = async (rec: AccessCodeRecord) => {
     try {
-      if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
+      if (localApkMode && vaultHashesRef.current.has(rec.codeHash)) {
+        updateLocalCode(rec.codeHash, {
+          deviceId: '',
+          deviceFingerprint: '',
+          deviceLabel: '',
+          passkeyCredId: '',
+          passkeyLabel: '',
+          boundIp: '',
+        });
+      } else if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
         const resp = await ownerApiFetch(`/api/owner/codes/${rec.codeHash}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -722,7 +836,15 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         nextIso = new Date(baseMs + daysToAdd * 86400_000).toISOString();
       }
       const nextRenewCount = (rec.renewCount || 0) + 1;
-      if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
+      if (localApkMode && vaultHashesRef.current.has(rec.codeHash)) {
+        updateLocalCode(rec.codeHash, {
+          expiresAt: nextIso,
+          active: true,
+          durationDays: daysToAdd,
+          renewCount: nextRenewCount,
+          lastRenewedAt: new Date().toISOString(),
+        });
+      } else if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
         const resp = await ownerApiFetch(`/api/owner/codes/${rec.codeHash}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
@@ -771,7 +893,9 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     setBulkUpdating(true);
     try {
       const cleanDays = Math.floor(daysToAdd);
-      if (canEditPassword && vaultHashesRef.current.size > 0) {
+      if (localApkMode && vaultHashesRef.current.size > 0) {
+        bulkExtendLocalCodes(cleanDays, bulkScope);
+      } else if (canEditPassword && vaultHashesRef.current.size > 0) {
         const resp = await ownerApiFetch('/api/owner/codes/bulk-extend', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -839,7 +963,10 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
 
   const handleDeleteCode = async (rec: AccessCodeRecord) => {
     try {
-      if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
+      if (localApkMode && vaultHashesRef.current.has(rec.codeHash)) {
+        deleteLocalCode(rec.codeHash);
+        vaultHashesRef.current.delete(rec.codeHash);
+      } else if (vaultHashesRef.current.has(rec.codeHash) && canEditPassword) {
         const resp = await ownerApiFetch(`/api/owner/codes/${rec.codeHash}`, { method: 'DELETE' });
         if (!resp.ok) throw new Error('vault');
         vaultHashesRef.current.delete(rec.codeHash);
@@ -869,7 +996,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   };
 
   const handleSaveAll = async () => {
-    if (!hasFirebaseOwnerAuth) {
+    if (!hasFirebaseOwnerAuth && !localApkMode) {
       onToast('اربط حساب Google أولاً لحفظ ونشر الإعدادات.', 'error');
       return;
     }
@@ -883,7 +1010,12 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         ...draft,
         customLinks: cleanedLinks.slice(0, 12),
       });
-      onToast('تم حفظ جميع إعدادات التطبيق ونشرها فوراً.', 'success');
+      onToast(
+        localApkMode && !hasFirebaseOwnerAuth
+          ? 'تم حفظ الإعدادات وتطبيقها محلياً على هذا الهاتف.'
+          : 'تم حفظ جميع إعدادات التطبيق ونشرها فوراً.',
+        'success'
+      );
     } catch {
       onToast('تعذّر حفظ الإعدادات. تأكد من اتصالك بالإنترنت.', 'error');
     } finally {
@@ -973,7 +1105,10 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       const vaultTargets = targets.filter((h) => vaultHashesRef.current.has(h));
       const fsTargets = targets.filter((h) => !vaultHashesRef.current.has(h) && firestoreHashesRef.current.has(h));
 
-      if (vaultTargets.length > 0 && canEditPassword) {
+      if (localApkMode && vaultTargets.length > 0) {
+        bulkDeleteLocalCodes(vaultTargets);
+        vaultTargets.forEach((h) => vaultHashesRef.current.delete(h));
+      } else if (vaultTargets.length > 0 && canEditPassword) {
         const resp = await ownerApiFetch('/api/owner/codes/bulk-delete', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1022,7 +1157,9 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     }
     setUnlinkingAll(true);
     try {
-      if (canEditPassword && vaultHashesRef.current.size > 0) {
+      if (localApkMode && vaultHashesRef.current.size > 0) {
+        unlinkAllLocalCodes();
+      } else if (canEditPassword && vaultHashesRef.current.size > 0) {
         const resp = await ownerApiFetch('/api/owner/codes/unlink-all', { method: 'POST' });
         if (!resp.ok) throw new Error('vault');
       }

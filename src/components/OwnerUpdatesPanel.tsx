@@ -9,6 +9,7 @@ import {
   normalizeVersion,
 } from '../lib/appVersion';
 import { auth, db, isOwnerEmail } from '../lib/firebase';
+import { isLocalApkToken, isStandaloneApkMode } from '../lib/localApkAuth';
 import type { AppUpdateNotice } from '../types';
 
 interface OwnerUpdatesPanelProps {
@@ -42,29 +43,31 @@ export const OwnerUpdatesPanel: React.FC<OwnerUpdatesPanelProps> = ({
       setLoading(true);
       let loaded: AppUpdateNotice | null = null;
 
-      try {
-        const resp = await fetch(`/api/app-update?t=${Date.now()}`, {
-          cache: 'no-store',
-        });
-        if (resp.ok) {
-          const ct = resp.headers.get('content-type') || '';
-          if (ct.includes('application/json')) {
-            const data = (await resp.json()) as Partial<AppUpdateNotice>;
-            if (typeof data?.latestVersion === 'string' && data.latestVersion.trim()) {
-              loaded = {
-                enabled: Boolean(data.enabled),
-                latestVersion: normalizeVersion(data.latestVersion),
-                title: data.title?.trim() || DEFAULT_NOTICE.title,
-                changelog: data.changelog || '',
-                downloadUrl: data.downloadUrl || '',
-                required: Boolean(data.required),
-                publishedAt: data.publishedAt || '',
-              };
+      if (!isStandaloneApkMode()) {
+        try {
+          const resp = await fetch(`/api/app-update?t=${Date.now()}`, {
+            cache: 'no-store',
+          });
+          if (resp.ok) {
+            const ct = resp.headers.get('content-type') || '';
+            if (ct.includes('application/json')) {
+              const data = (await resp.json()) as Partial<AppUpdateNotice>;
+              if (typeof data?.latestVersion === 'string' && data.latestVersion.trim()) {
+                loaded = {
+                  enabled: Boolean(data.enabled),
+                  latestVersion: normalizeVersion(data.latestVersion),
+                  title: data.title?.trim() || DEFAULT_NOTICE.title,
+                  changelog: data.changelog || '',
+                  downloadUrl: data.downloadUrl || '',
+                  required: Boolean(data.required),
+                  publishedAt: data.publishedAt || '',
+                };
+              }
             }
           }
+        } catch {
+          // Fallback to Firestore below
         }
-      } catch {
-        // Fallback to Firestore below
       }
 
       if (!loaded) {
@@ -132,30 +135,34 @@ export const OwnerUpdatesPanel: React.FC<OwnerUpdatesPanelProps> = ({
     let firestoreOk = false;
     let lastError = '';
 
-    // 1) Save to live backend server (for /api/app-update)
-    try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (ownerToken) {
-        headers.Authorization = `Bearer ${ownerToken}`;
-      } else if (auth.currentUser) {
-        const idToken = await auth.currentUser.getIdToken();
-        headers.Authorization = `Bearer ${idToken}`;
-      }
+    // 1) Save to live backend server when configured (for /api/app-update)
+    if (!isStandaloneApkMode() && !isLocalApkToken(ownerToken)) {
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (ownerToken) {
+          headers.Authorization = `Bearer ${ownerToken}`;
+        } else if (auth.currentUser) {
+          const idToken = await auth.currentUser.getIdToken();
+          headers.Authorization = `Bearer ${idToken}`;
+        }
 
-      const resp = await fetch('/api/owner/app-update', {
-        method: 'POST',
-        credentials: 'include',
-        headers,
-        body: JSON.stringify(payload),
-      });
-      if (resp.ok) {
-        serverOk = true;
-      } else {
-        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
-        lastError = errData.error || 'تعذّر الحفظ على الخادم.';
+        const resp = await fetch('/api/owner/app-update', {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify(payload),
+        });
+        if (resp.ok) {
+          serverOk = true;
+        } else {
+          const errData = (await resp.json().catch(() => ({}))) as { error?: string };
+          lastError = errData.error || 'تعذّر الحفظ على الخادم.';
+        }
+      } catch {
+        lastError = 'تعذّر الوصول إلى الخادم حالياً.';
       }
-    } catch {
-      lastError = 'تعذّر الوصول إلى الخادم حالياً.';
+    } else {
+      lastError = 'إرسال إشعارات التحديث لجميع الهواتف يتطلب ربط التطبيق بخادم أو فتح لوحة المالك من المتصفح بحساب Google.';
     }
 
     // 2) Save to Firestore appUpdates/latest (instant real-time push to all installed APKs & web users)
