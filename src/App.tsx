@@ -515,6 +515,30 @@ export default function App() {
         };
         setSession(nextSession);
         savePersistentSession(nextSession);
+        if (!ownerTokenRef.current) {
+          user
+            .getIdToken()
+            .then((idToken) =>
+              fetch('/api/owner/google-login', {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                  Authorization: `Bearer ${idToken}`,
+                  'Content-Type': 'application/json',
+                },
+              })
+            )
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d: { token?: string } | null) => {
+              if (d?.token) {
+                ownerTokenRef.current = d.token;
+                setOwnerToken(d.token);
+                ownerCookieAuthRef.current = true;
+                setOwnerCookieAuth(true);
+              }
+            })
+            .catch(() => {});
+        }
       } else {
         setVerifiedOwnerUid(null);
         // Never force-logout an owner session authenticated by password/cookie or before /api/owner/me completes
@@ -750,7 +774,7 @@ export default function App() {
       }
       setSession(s);
       savePersistentSession(s);
-      setActiveTab('satellites');
+      setActiveTab('owner');
       return;
     }
     ownerTokenRef.current = null;

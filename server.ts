@@ -1984,6 +1984,23 @@ JSON فقط:
     res.json({ ok: true, token, source: check.source });
   });
 
+  const OWNER_EMAILS = new Set<string>([
+    'eeee98640@gmail.com',
+    'anamoshkela50@gmail.com',
+  ]);
+
+  app.post('/api/owner/google-login', requireAuth, (req: AuthRequest, res: Response) => {
+    const email = typeof req.user?.email === 'string' ? req.user.email.toLowerCase() : '';
+    const emailVerified = Boolean(req.user?.email_verified);
+    if (!emailVerified || !OWNER_EMAILS.has(email)) {
+      res.status(403).json({ error: 'هذا الحساب غير مصرح له بالدخول كمالك.' });
+      return;
+    }
+    const token = issueOwnerToken();
+    setOwnerSessionCookie(req, res, token);
+    res.json({ ok: true, token, email, uid: req.user?.uid || '' });
+  });
+
   app.post('/api/owner/change-password', (req: Request, res: Response) => {
     const token = extractOwnerToken(req);
     if (!isValidOwnerToken(token)) {
