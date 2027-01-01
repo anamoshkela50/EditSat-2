@@ -192,6 +192,23 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "categoriesOrder", "createdBy", "createdAt"]
+    },
+    "AppUpdate": {
+      "title": "AppUpdate",
+      "description": "Global application update notification broadcast by the owner for web and Android APK clients.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "latestVersion": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^v?\\d+(\\.\\d+){0,3}$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "changelog": { "type": "string", "maxLength": 1200 },
+        "downloadUrl": { "type": "string", "maxLength": 500 },
+        "required": { "type": "boolean" },
+        "publishedAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["enabled", "latestVersion", "required", "updatedAt", "updatedBy"]
     }
   },
   "firestore": {
@@ -226,6 +243,10 @@
     "/sortingTemplates/{templateId}": {
       "schema": { "$ref": "#/entities/SortingTemplate" },
       "description": "Global unified channel sorting templates curated by the owner."
+    },
+    "/appUpdates/{updateId}": {
+      "schema": { "$ref": "#/entities/AppUpdate" },
+      "description": "Latest published app version notice (mandatory or optional) pushed to all users in real time."
     }
   }
 }

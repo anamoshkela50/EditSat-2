@@ -12,6 +12,7 @@ import {
   restoreLocalPasskeyMeta,
   type LocalPasskeyMeta,
 } from '../lib/deviceAuth';
+import { isNativeApiConfigured } from '../lib/apiBridge';
 import { auth, db, googleProvider, isOwnerEmail } from '../lib/firebase';
 import { maskAccessCode, normalizeAccessCode, sha256Hex } from '../lib/utils';
 import type { AppConfig, AuthSession } from '../types';
@@ -461,6 +462,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }
     }
 
+    if (!isNativeApiConfigured()) {
+      setError(
+        'لم يتم ضبط رابط الخادم المنشور (VITE_API_BASE_URL) في هذه النسخة. انشر الخادم أولاً ثم أعد بناء APK.'
+      );
+      return;
+    }
+
     setOwnerLoading(true);
     try {
       const endpoint = ownerStatus === 'unset' ? '/api/owner/setup' : '/api/owner/login';
@@ -475,6 +483,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         token?: string;
         error?: string;
         needsSetup?: boolean;
+        code?: string;
       };
       if (data.needsSetup) {
         setOwnerStatus('unset');

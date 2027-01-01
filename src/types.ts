@@ -616,3 +616,14 @@ export interface FileDiagnostics {
   mojibakeCount: number;
   issues: string[];
 }
+
+export interface AppUpdateNotice {
+  enabled: boolean;
+  latestVersion: string;
+  title: string;
+  changelog: string;
+  downloadUrl: string;
+  required: boolean;
+  publishedAt: string;
+  updatedBy?: string;
+}

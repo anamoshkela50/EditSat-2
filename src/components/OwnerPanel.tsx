@@ -12,6 +12,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  BellRing,
   Check,
   ChevronDown,
   ChevronUp,
@@ -53,6 +54,7 @@ import {
 } from '../lib/utils';
 import { computeCountdown } from '../lib/channelOps';
 import { matchesCodeSearch, normalizeSearchDigits, registerOwnerPasskey } from '../lib/deviceAuth';
+import { OwnerUpdatesPanel } from './OwnerUpdatesPanel';
 import {
   DEFAULT_APP_CONFIG,
   RECEIVER_CODE_GROUPS,
@@ -75,7 +77,7 @@ interface OwnerPanelProps {
   onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-type OwnerSubTab = 'codes' | 'identity' | 'theme' | 'layout' | 'links';
+type OwnerSubTab = 'codes' | 'updates' | 'identity' | 'theme' | 'layout' | 'links';
 
 const THEME_PRESETS = [
   {
@@ -139,7 +141,14 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const [subTab, setSubTab] = useState<OwnerSubTab>(() => {
     try {
       const saved = localStorage.getItem('editsat_owner_subtab_v1') as OwnerSubTab | null;
-      if (saved === 'codes' || saved === 'identity' || saved === 'theme' || saved === 'layout' || saved === 'links') {
+      if (
+        saved === 'codes' ||
+        saved === 'updates' ||
+        saved === 'identity' ||
+        saved === 'theme' ||
+        saved === 'layout' ||
+        saved === 'links'
+      ) {
         return saved;
       }
     } catch {
@@ -1065,6 +1074,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
 
   const subTabs: Array<{ id: OwnerSubTab; label: string; icon: React.ReactNode }> = [
     { id: 'codes', label: 'أكواد الدخول', icon: <KeyRound className="w-4 h-4" /> },
+    { id: 'updates', label: 'إشعارات التحديث', icon: <BellRing className="w-4 h-4" /> },
     { id: 'identity', label: 'الإعدادات والباسورد', icon: <Settings className="w-4 h-4" /> },
     { id: 'theme', label: 'الألوان', icon: <Palette className="w-4 h-4" /> },
     { id: 'layout', label: 'التخطيط والأقسام', icon: <Layout className="w-4 h-4" /> },
@@ -1140,16 +1150,14 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         </div>
       )}
 
-      {/* Sub Tabs — 2 balanced full-width rows on mobile/tablet, 1 row on desktop */}
-      <div className="grid grid-cols-6 lg:grid-cols-5 gap-2">
-        {subTabs.map((t, idx) => (
+      {/* Sub Tabs — balanced 3x2 grid on mobile/tablet, 1 row on desktop */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+        {subTabs.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setSubTab(t.id)}
             className={`min-h-[44px] px-2.5 sm:px-3 rounded-xl text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
-              idx < 3 ? 'col-span-2 lg:col-span-1' : 'col-span-3 lg:col-span-1'
-            } ${
               subTab === t.id
                 ? 'sat-btn-primary shadow-sm'
                 : 'sat-card border border-[var(--sat-border)] hover:bg-[var(--sat-surface-muted)]'
@@ -1160,6 +1168,15 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
           </button>
         ))}
       </div>
+
+      {/* APP UPDATES BROADCAST TAB */}
+      {subTab === 'updates' && (
+        <OwnerUpdatesPanel
+          ownerToken={ownerToken}
+          hasFirebaseOwnerAuth={hasFirebaseOwnerAuth}
+          onToast={onToast}
+        />
+      )}
 
       {/* ACCESS CODES TAB */}
       {subTab === 'codes' && (

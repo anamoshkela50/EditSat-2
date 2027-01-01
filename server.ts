@@ -7,6 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createExtractorFromData } from 'node-unrar-js';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
 import { getOrCreateUser, getSavedListsForFirebaseUid } from './src/db/users.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1999,6 +2000,161 @@ JSON فقط:
     const token = issueOwnerToken();
     setOwnerSessionCookie(req, res, token);
     res.json({ ok: true, token, email, uid: req.user?.uid || '' });
+  });
+
+  // =========================================================================
+  // Global App Update Notification System (Web + Installed Android APK)
+  // =========================================================================
+  const APP_UPDATE_FILE = path.join(__dirname, 'data', 'app-update.json');
+  type StoredAppUpdate = {
+    enabled: boolean;
+    latestVersion: string;
+    title: string;
+    changelog: string;
+    downloadUrl: string;
+    required: boolean;
+    publishedAt: string;
+    updatedBy: string;
+  };
+
+  const DEFAULT_APP_UPDATE: StoredAppUpdate = {
+    enabled: false,
+    latestVersion: '1.0.0',
+    title: 'يتوفر تحديث جديد لتطبيق EditSat',
+    changelog: '',
+    downloadUrl: '',
+    required: false,
+    publishedAt: '',
+    updatedBy: '',
+  };
+
+  const isSafeUpdateUrl = (raw: string): boolean => {
+    if (!raw) return true;
+    if (raw.length > 500) return false;
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  };
+
+  const readStoredAppUpdate = (): StoredAppUpdate => {
+    try {
+      if (!fs.existsSync(APP_UPDATE_FILE)) return DEFAULT_APP_UPDATE;
+      const raw = JSON.parse(fs.readFileSync(APP_UPDATE_FILE, 'utf8')) as Partial<StoredAppUpdate>;
+      const latestVersion =
+        typeof raw.latestVersion === 'string' && /^v?\d+(\.\d+){0,3}$/.test(raw.latestVersion.trim())
+          ? raw.latestVersion.trim().replace(/^[vV]+/, '')
+          : '1.0.0';
+      const downloadUrl =
+        typeof raw.downloadUrl === 'string' && isSafeUpdateUrl(raw.downloadUrl.trim())
+          ? raw.downloadUrl.trim()
+          : '';
+      return {
+        enabled: Boolean(raw.enabled),
+        latestVersion,
+        title:
+          typeof raw.title === 'string' && raw.title.trim()
+            ? raw.title.trim().slice(0, 120)
+            : DEFAULT_APP_UPDATE.title,
+        changelog: typeof raw.changelog === 'string' ? raw.changelog.trim().slice(0, 1200) : '',
+        downloadUrl,
+        required: Boolean(raw.required),
+        publishedAt: typeof raw.publishedAt === 'string' ? raw.publishedAt : '',
+        updatedBy: typeof raw.updatedBy === 'string' ? raw.updatedBy : '',
+      };
+    } catch {
+      return DEFAULT_APP_UPDATE;
+    }
+  };
+
+  const writeStoredAppUpdate = (notice: StoredAppUpdate): void => {
+    const dir = path.dirname(APP_UPDATE_FILE);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const tmp = `${APP_UPDATE_FILE}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(notice, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, APP_UPDATE_FILE);
+    try {
+      fs.chmodSync(APP_UPDATE_FILE, 0o600);
+    } catch {
+      // ignore
+    }
+  };
+
+  const resolveAuthenticatedOwnerIdentity = async (req: Request): Promise<string | null> => {
+    const sessionToken = extractOwnerToken(req);
+    if (isValidOwnerToken(sessionToken)) {
+      return 'owner-session';
+    }
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+      const idToken = authHeader.slice('Bearer '.length).trim();
+      if (idToken.length > 100) {
+        try {
+          const decoded = await adminAuth.verifyIdToken(idToken);
+          const email = typeof decoded.email === 'string' ? decoded.email.toLowerCase() : '';
+          if (decoded.email_verified === true && OWNER_EMAILS.has(email)) {
+            return email;
+          }
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  };
+
+  app.get('/api/app-update', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.json(readStoredAppUpdate());
+  });
+
+  app.post('/api/owner/app-update', async (req: Request, res: Response) => {
+    const actor = await resolveAuthenticatedOwnerIdentity(req);
+    if (!actor) {
+      res.status(401).json({ error: 'صلاحيات المالك مطلوبة لنشر إشعار التحديث.' });
+      return;
+    }
+
+    const enabled = Boolean(req.body?.enabled);
+    const rawVersion = typeof req.body?.latestVersion === 'string' ? req.body.latestVersion.trim() : '';
+    const latestVersion = rawVersion.replace(/^[vV]+/, '');
+    if (!latestVersion || latestVersion.length > 32 || !/^\d+(\.\d+){0,3}$/.test(latestVersion)) {
+      res.status(400).json({ error: 'أدخل رقم إصدار صحيح مثل 1.1.0' });
+      return;
+    }
+    const title =
+      typeof req.body?.title === 'string' && req.body.title.trim()
+        ? req.body.title.trim().slice(0, 120)
+        : 'يتوفر تحديث جديد لتطبيق EditSat';
+    const changelog = typeof req.body?.changelog === 'string' ? req.body.changelog.trim().slice(0, 1200) : '';
+    const downloadUrl = typeof req.body?.downloadUrl === 'string' ? req.body.downloadUrl.trim() : '';
+    if (!isSafeUpdateUrl(downloadUrl)) {
+      res.status(400).json({ error: 'رابط التحميل يجب أن يبدأ بـ https:// أو http://' });
+      return;
+    }
+    const required = Boolean(req.body?.required);
+
+    const record: StoredAppUpdate = {
+      enabled,
+      latestVersion,
+      title,
+      changelog,
+      downloadUrl,
+      required,
+      publishedAt: new Date().toISOString(),
+      updatedBy: actor,
+    };
+
+    try {
+      writeStoredAppUpdate(record);
+      res.json({ ok: true, update: record });
+    } catch {
+      res.status(500).json({ error: 'تعذّر حفظ إشعار التحديث على الخادم.' });
+    }
   });
 
   app.post('/api/owner/change-password', (req: Request, res: Response) => {

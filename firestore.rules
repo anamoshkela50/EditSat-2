@@ -253,6 +253,24 @@ service cloud.firestore {
         && (!('updatedDate' in data) || (data.updatedDate is string && data.updatedDate.size() <= 40));
     }
 
+    function isValidAppUpdate(data) {
+      return data.keys().hasAll(['enabled', 'latestVersion', 'required', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly([
+          'enabled', 'latestVersion', 'title', 'changelog',
+          'downloadUrl', 'required', 'publishedAt', 'updatedAt', 'updatedBy'
+        ])
+        && data.enabled is bool
+        && data.required is bool
+        && data.latestVersion is string && data.latestVersion.size() >= 1 && data.latestVersion.size() <= 32
+        && data.latestVersion.matches('^v?[0-9]+(\\.[0-9]+){0,3}$')
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp
+        && (!('title' in data) || (data.title is string && data.title.size() <= 120))
+        && (!('changelog' in data) || (data.changelog is string && data.changelog.size() <= 1200))
+        && (!('downloadUrl' in data) || isSafeUrl(data.downloadUrl))
+        && (!('publishedAt' in data) || (data.publishedAt is string && data.publishedAt.size() <= 64));
+    }
+
     // Connection test doc
     match /test/{docId} {
       allow get: if docId == 'connection';
@@ -413,6 +431,23 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt;
       allow delete: if isAdmin() && isValidId(templateId);
+    }
+
+    // Global app update notice (public read for latest doc only, admin-only write)
+    match /appUpdates/{updateId} {
+      allow get: if isValidId(updateId) && updateId == 'latest';
+      allow list: if false;
+      allow create: if isAdmin()
+        && updateId == 'latest'
+        && isValidAppUpdate(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin()
+        && updateId == 'latest'
+        && isValidAppUpdate(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
   }
 }
