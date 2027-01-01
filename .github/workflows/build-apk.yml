@@ -21,7 +21,7 @@ jobs:
           node-version: 22
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web assets
         run: npx vite build
@@ -35,8 +35,22 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android API 35 platform
-        run: yes | sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Accept Android SDK licenses and install API 35
+        shell: bash
+        run: |
+          SDKM="$(command -v sdkmanager || echo "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager")"
+          set +o pipefail
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Ensure Android project files exist
+        shell: bash
+        run: |
+          if [ ! -f "android/gradlew" ] || [ ! -f "android/gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "Android wrapper missing after checkout — regenerating via Capacitor..."
+            rm -rf android
+            npx cap add android
+          fi
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
@@ -45,9 +59,10 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Verify APK and prepare download folders
+        shell: bash
         run: |
           APK_SRC="android/app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK_SRC" ]; then
