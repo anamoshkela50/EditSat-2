@@ -424,23 +424,16 @@ export const AppUpdateBanner: React.FC = () => {
 
             {/* Changelog */}
             {changelogLines.length > 0 && (
-              <div className="rounded-2xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)]/60 p-3.5 space-y-2">
-                <div className="text-xs font-extrabold">أهم التعديلات:</div>
-                <ul className="space-y-1.5 text-xs sm:text-sm leading-relaxed text-[var(--sat-text)] max-h-44 overflow-y-auto pr-1">
+              <div className="rounded-2xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)]/60 p-3.5">
+                <ul className="space-y-1.5 text-sm leading-relaxed text-[var(--sat-text)] max-h-40 overflow-y-auto pr-1">
                   {changelogLines.map((line, idx) => (
                     <li key={idx} className="flex items-start gap-2">
-                      <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-[var(--sat-primary)] shrink-0" />
+                      <span className="mt-2 h-1.5 w-1.5 rounded-full bg-[var(--sat-primary)] shrink-0" />
                       <span>{line}</span>
                     </li>
                   ))}
                 </ul>
               </div>
-            )}
-
-            {activeReleaseNotice.required && (
-              <p className="text-xs font-semibold text-red-600 dark:text-red-400 leading-relaxed">
-                هذا التحديث ضروري للاستمرار في استخدام التطبيق بأمان وكفاءة. يرجى التحديث الآن.
-              </p>
             )}
 
             {/* Action Buttons */}
@@ -503,26 +496,21 @@ export const AppUpdateBanner: React.FC = () => {
         dir="rtl"
         role="status"
         aria-live="polite"
-        className="fixed top-3 left-1/2 z-[120] w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 rounded-2xl border border-emerald-200 bg-white/95 p-3.5 shadow-xl backdrop-blur-md dark:border-emerald-500/40 dark:bg-slate-900/95"
+        className="fixed top-3 left-1/2 z-[120] w-[calc(100%-1.5rem)] max-w-sm -translate-x-1/2 rounded-2xl border border-emerald-200 bg-white/95 px-4 py-3 shadow-xl backdrop-blur-md dark:border-emerald-500/40 dark:bg-slate-900/95"
       >
-        <div className="flex items-start gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
-            <CheckCircle2 className="h-4.5 w-4.5" />
+        <div className="flex items-center gap-3">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
+            <CheckCircle2 className="h-4 w-4" />
           </div>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-bold text-slate-900 dark:text-slate-50">
-              تم تحديث التطبيق بنجاح إلى الإصدار{' '}
-              <span dir="ltr" className="font-mono-data">
-                v{APP_VERSION}
-              </span>
-            </p>
-            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-              أصبحت تستخدم الآن أحدث نسخة من EditSat مع آخر التحسينات والإصلاحات.
-            </p>
-          </div>
+          <p className="min-w-0 flex-1 text-sm font-bold text-slate-900 dark:text-slate-50">
+            تم تحديث التطبيق{' '}
+            <span dir="ltr" className="font-mono-data text-emerald-700 dark:text-emerald-400">
+              v{APP_VERSION}
+            </span>
+          </p>
           <button
             type="button"
-            aria-label="إغلاق رسالة التحديث"
+            aria-label="إغلاق"
             onClick={() => setShowJustUpdated(false)}
             className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
           >
@@ -538,20 +526,17 @@ export const AppUpdateBanner: React.FC = () => {
       dir="rtl"
       role="status"
       aria-live="polite"
-      className="fixed top-3 left-1/2 z-[120] w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 rounded-2xl border border-blue-200 bg-white/95 p-3.5 shadow-xl backdrop-blur-md dark:border-blue-500/40 dark:bg-slate-900/95"
+      className="fixed top-3 left-1/2 z-[120] w-[calc(100%-1.5rem)] max-w-sm -translate-x-1/2 rounded-2xl border border-blue-200 bg-white/95 p-3.5 shadow-xl backdrop-blur-md dark:border-blue-500/40 dark:bg-slate-900/95"
     >
-      <div className="flex items-start gap-3">
+      <div className="flex items-center gap-3">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
           <Sparkles className="h-4 w-4" />
         </div>
         <div className="min-w-0 flex-1">
           <p className="text-sm font-bold text-slate-900 dark:text-slate-50">
-            يوجد تحديث جديد للتطبيق
+            تم تحديث التطبيق
           </p>
-          <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-            حدّث الآن داخلياً للحصول على آخر التحسينات بدون تسجيل خروج.
-          </p>
-          <div className="mt-2.5 flex items-center gap-2">
+          <div className="mt-2 flex items-center gap-2">
             <button
               type="button"
               onClick={() => void handleApplyWebRefresh()}

@@ -160,6 +160,9 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    build: {
+      target: ['es2019', 'chrome70', 'safari13'],
+    },
     server: {
       hmr: false as const,
       ws: false as const,

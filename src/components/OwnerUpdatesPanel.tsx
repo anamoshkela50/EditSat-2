@@ -162,7 +162,7 @@ export const OwnerUpdatesPanel: React.FC<OwnerUpdatesPanelProps> = ({
         lastError = 'تعذّر الوصول إلى الخادم حالياً.';
       }
     } else {
-      lastError = 'إرسال إشعارات التحديث لجميع الهواتف يتطلب ربط التطبيق بخادم أو فتح لوحة المالك من المتصفح بحساب Google.';
+      lastError = 'إرسال إشعارات التحديث لجميع الهواتف يتطلب ربط التطبيق بخادم.';
     }
 
     // 2) Save to Firestore appUpdates/latest (instant real-time push to all installed APKs & web users)
@@ -205,7 +205,7 @@ export const OwnerUpdatesPanel: React.FC<OwnerUpdatesPanelProps> = ({
       return;
     }
 
-    onToast(lastError || 'سجّل الدخول بحساب Google المالك أو تحقق من اتصال الخادم.', 'error');
+    onToast(lastError || 'تحقق من اتصال الخادم.', 'error');
   };
 
   if (loading) {
@@ -340,7 +340,7 @@ export const OwnerUpdatesPanel: React.FC<OwnerUpdatesPanelProps> = ({
           maxLength={1200}
           value={notice.changelog}
           onChange={(e) => setNotice((prev) => ({ ...prev, changelog: e.target.value }))}
-          placeholder={'تحسين سرعة الاتصال بالخادم\nإضافة دخول المالك بحساب Google\nإصلاحات وتحسينات في الأداء'}
+          placeholder={'تحسين السرعة والاستقرار\nتفعيل بصمة المدير محلياً\nإصلاحات وتحسينات في الأداء'}
           className="w-full p-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
         />
       </div>

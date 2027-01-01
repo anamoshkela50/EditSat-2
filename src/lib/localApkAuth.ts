@@ -1,11 +1,23 @@
+import { registerPlugin } from '@capacitor/core';
 import type { AccessCodeRecord, AppConfig } from '../types';
 import { isNativeApiConfigured, isNativeCapacitorRuntime } from './apiBridge';
 
 const LS_LOCAL_OWNER_CRED_KEY = 'editsat_local_owner_cred_v1';
+const LS_LOCAL_OWNER_BIO_KEY = 'editsat_local_owner_bio_v1';
 const LS_LOCAL_CODES_KEY = 'editsat_local_codes_v1';
 const LS_LOCAL_CONFIG_KEY = 'editsat_local_app_config_v1';
 const PBKDF2_ITERATIONS = 120_000;
 const LOCAL_TOKEN_PREFIX = 'local_apk_';
+
+interface NativeBiometricPluginInterface {
+  isAvailable(): Promise<{ available: boolean; code?: number }>;
+  authenticate(options: {
+    title?: string;
+    subtitle?: string;
+  }): Promise<{ verified: boolean; code?: number; message?: string }>;
+}
+
+const NativeBiometric = registerPlugin<NativeBiometricPluginInterface>('NativeBiometric');
 
 interface LocalOwnerCred {
   saltHex: string;
@@ -199,6 +211,91 @@ export async function changeLocalOwnerPassword(
   } catch {
     return { ok: false, error: 'تعذّر تحديث باسورد المالك على هذا الهاتف.' };
   }
+}
+
+/* ============================================================================
+   Local Owner Fingerprint / Biometric Auth (Native Android BiometricPrompt)
+   Zero external server required — works on Android 6.0 through Android 15+
+============================================================================ */
+
+export function isLocalOwnerBiometricEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(LS_LOCAL_OWNER_BIO_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { enabled?: boolean };
+    return parsed?.enabled === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isNativeBiometricAvailable(): Promise<boolean> {
+  if (!isNativeCapacitorRuntime()) return false;
+  try {
+    const res = await NativeBiometric.isAvailable();
+    return Boolean(res?.available);
+  } catch {
+    return false;
+  }
+}
+
+export async function authenticateWithNativeBiometric(
+  title: string,
+  subtitle = ''
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await NativeBiometric.authenticate({ title, subtitle });
+    if (res?.verified) return { ok: true };
+    if (res?.code === 10 || res?.code === 13) {
+      return { ok: false, error: 'تم إلغاء البصمة.' };
+    }
+    return { ok: false, error: res?.message || 'تعذّر التحقق بالبصمة.' };
+  } catch {
+    return { ok: false, error: 'تعذّر تشغيل مستشعر البصمة على هذا الجهاز.' };
+  }
+}
+
+export async function enableLocalOwnerBiometric(): Promise<
+  { ok: true } | { ok: false; error: string }
+> {
+  if (isNativeCapacitorRuntime()) {
+    const available = await isNativeBiometricAvailable();
+    if (!available) {
+      return { ok: false, error: 'أضف بصمة أو قفل شاشة في إعدادات الهاتف أولاً.' };
+    }
+    const authRes = await authenticateWithNativeBiometric('تفعيل بصمة المدير');
+    if (!authRes.ok) return authRes;
+    try {
+      localStorage.setItem(
+        LS_LOCAL_OWNER_BIO_KEY,
+        JSON.stringify({ enabled: true, createdAt: new Date().toISOString() })
+      );
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'تعذّر حفظ إعداد البصمة.' };
+    }
+  }
+
+  return { ok: false, error: 'البصمة المحلية متاحة داخل نسخة الأندرويد.' };
+}
+
+export function disableLocalOwnerBiometric(): void {
+  try {
+    localStorage.removeItem(LS_LOCAL_OWNER_BIO_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export async function loginLocalOwnerWithBiometric(): Promise<
+  { ok: true; token: string } | { ok: false; error: string }
+> {
+  if (!isLocalOwnerBiometricEnabled()) {
+    return { ok: false, error: 'فعّل بصمة المدير من لوحة المالك أولاً.' };
+  }
+  const authRes = await authenticateWithNativeBiometric('دخول المدير بالبصمة');
+  if (!authRes.ok) return authRes;
+  return { ok: true, token: createInMemoryLocalToken() };
 }
 
 /* ============================================================================

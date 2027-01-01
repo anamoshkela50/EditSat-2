@@ -60,8 +60,11 @@ import {
   bulkExtendLocalCodes,
   changeLocalOwnerPassword,
   deleteLocalCode,
+  disableLocalOwnerBiometric,
+  enableLocalOwnerBiometric,
   hasLocalOwnerPassword,
   isLocalApkToken,
+  isLocalOwnerBiometricEnabled,
   isStandaloneApkMode,
   listLocalCodes,
   setupLocalOwnerPassword,
@@ -190,7 +193,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   const [showPw, setShowPw] = useState(false);
   const [pwSaving, setPwSaving] = useState(false);
   const [pwMessage, setPwMessage] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
-  const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [confirmUnlinkAll, setConfirmUnlinkAll] = useState(false);
   const [unlinkingAll, setUnlinkingAll] = useState(false);
   const canEditPassword = Boolean(ownerToken || ownerSessionReady);
@@ -397,7 +399,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
   useEffect(() => {
     if (localApkMode) {
       setPwSource(hasLocalOwnerPassword() ? 'store' : 'unset');
-      setOwnerPasskeyRegistered(false);
+      setOwnerPasskeyRegistered(isLocalOwnerBiometricEnabled());
       return;
     }
     let cancelled = false;
@@ -575,19 +577,23 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
 
   const handleRegisterOwnerPasskey = async () => {
     setOwnerPasskeyMsg(null);
-    if (localApkMode) {
-      setOwnerPasskeyMsg({
-        type: 'error',
-        text: 'بصمة المدير تتطلب ربط التطبيق بخادم خارجي أو استخدامها من المتصفح.',
-      });
-      return;
-    }
     if (!canEditPassword) {
       setOwnerPasskeyMsg({ type: 'error', text: 'أدخل باسورد المالك أولاً لتفعيل البصمة.' });
       return;
     }
     setOwnerPasskeyLoading(true);
     try {
+      if (localApkMode) {
+        const res = await enableLocalOwnerBiometric();
+        if (!res.ok) {
+          setOwnerPasskeyMsg({ type: 'error', text: res.error });
+          return;
+        }
+        setOwnerPasskeyRegistered(true);
+        setOwnerPasskeyMsg({ type: 'success', text: 'تم تفعيل بصمة المدير بنجاح.' });
+        onToast('تم تفعيل بصمة المدير.', 'success');
+        return;
+      }
       const res = await registerOwnerPasskey(config.appName || 'EditSat', ownerToken);
       if (!res.ok) {
         setOwnerPasskeyMsg({ type: 'error', text: res.error });
@@ -605,6 +611,13 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
     setOwnerPasskeyMsg(null);
     setOwnerPasskeyLoading(true);
     try {
+      if (localApkMode) {
+        disableLocalOwnerBiometric();
+        setOwnerPasskeyRegistered(false);
+        setOwnerPasskeyMsg({ type: 'success', text: 'تم حذف بصمة المدير.' });
+        onToast('تم حذف بصمة المدير.', 'success');
+        return;
+      }
       const resp = await ownerApiFetch('/api/owner/passkey', { method: 'DELETE' });
       if (!resp.ok) {
         const d = (await resp.json().catch(() => ({}))) as { error?: string };
@@ -997,7 +1010,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
 
   const handleSaveAll = async () => {
     if (!hasFirebaseOwnerAuth && !localApkMode) {
-      onToast('اربط حساب Google أولاً لحفظ ونشر الإعدادات.', 'error');
+      onToast('تعذّر الحفظ الآن.', 'error');
       return;
     }
     setSaving(true);
@@ -1261,31 +1274,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
         </div>
       </div>
 
-      {/* Optional compact Google sync action ONLY for publishing global app config */}
-      {!hasFirebaseOwnerAuth && onConnectOwnerGoogle && subTab !== 'codes' && (
-        <div className="sat-card rounded-2xl p-3.5 border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-300">
-            <ShieldCheck className="w-4 h-4 shrink-0" />
-            <span>لنشر إعدادات المظهر والأقسام للجميع:</span>
-          </div>
-          <button
-            type="button"
-            disabled={connectingGoogle}
-            onClick={async () => {
-              setConnectingGoogle(true);
-              try {
-                await onConnectOwnerGoogle();
-              } finally {
-                setConnectingGoogle(false);
-              }
-            }}
-            className="min-h-[38px] px-4 rounded-xl sat-btn-primary text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
-          >
-            {connectingGoogle ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-            <span>ربط Google للنشر</span>
-          </button>
-        </div>
-      )}
 
       {/* Sub Tabs — balanced 3x2 grid on mobile/tablet, 1 row on desktop */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
@@ -1431,24 +1419,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                 الأكواد المسجلة ({codeSearch.trim() || codeStatusFilter !== 'all' ? `${filteredCodes.length} من ${codes.length}` : codes.length})
               </h3>
               <div className="flex flex-wrap items-center gap-2">
-                {!hasFirebaseOwnerAuth && onConnectOwnerGoogle && codes.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={connectingGoogle}
-                    onClick={async () => {
-                      setConnectingGoogle(true);
-                      try {
-                        await onConnectOwnerGoogle();
-                      } finally {
-                        setConnectingGoogle(false);
-                      }
-                    }}
-                    className="min-h-[38px] px-3 rounded-xl border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)] sat-text-primary text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
-                  >
-                    {connectingGoogle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                    <span>استيراد الأكواد السابقة</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={loadCodes}
@@ -1680,24 +1650,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                 <p className="text-sm text-[var(--sat-text-muted)]">
                   لا توجد أكواد محفوظة في صفحة المدير بعد.
                 </p>
-                {!hasFirebaseOwnerAuth && onConnectOwnerGoogle && (
-                  <button
-                    type="button"
-                    disabled={connectingGoogle}
-                    onClick={async () => {
-                      setConnectingGoogle(true);
-                      try {
-                        await onConnectOwnerGoogle();
-                      } finally {
-                        setConnectingGoogle(false);
-                      }
-                    }}
-                    className="min-h-[42px] px-5 rounded-xl sat-btn-primary text-xs font-extrabold inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer"
-                  >
-                    {connectingGoogle ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-                    <span>استيراد الأكواد السابقة مرة واحدة</span>
-                  </button>
-                )}
               </div>
             ) : filteredCodes.length === 0 ? (
               <div className="py-6 text-center space-y-2">

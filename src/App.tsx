@@ -2638,8 +2638,7 @@ export default function App() {
             <CodesEncryptionView
               session={session}
               isOwner={isOwner}
-              canConnectOwnerGoogle={isOwnerPanelUnlocked && !isOwner}
-              onConnectOwnerGoogle={handleConnectOwnerGoogle}
+              canConnectOwnerGoogle={false}
               pinnedBiss={allPinnedBiss}
               onPinBiss={handlePinBiss}
               onUnpinBiss={handleUnpinBiss}
@@ -2682,7 +2681,6 @@ export default function App() {
               ownerToken={ownerToken}
               ownerSessionReady={Boolean(ownerToken || ownerCookieAuth)}
               hasFirebaseOwnerAuth={isOwner}
-              onConnectOwnerGoogle={handleConnectOwnerGoogle}
               onOwnerTokenIssued={(tok) => {
                 ownerTokenRef.current = tok;
                 setOwnerToken(tok);
