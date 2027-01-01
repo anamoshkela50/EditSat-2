@@ -1564,7 +1564,17 @@ export default function App() {
     return (
       <div className="min-h-screen flex items-center justify-center p-6 bg-[var(--sat-canvas)]">
         <div className="max-w-md w-full sat-card rounded-3xl p-8 text-center space-y-4">
-          <h1 className="text-xl font-extrabold sat-text-primary">{config.appName}</h1>
+          <div className="flex justify-center">
+            <div className="rounded-2xl bg-white px-3 py-1.5 shadow-sm border border-slate-200/80">
+              <img
+                src="/logo-editsat.png"
+                alt={config.appName}
+                className="h-14 w-auto object-contain"
+                draggable={false}
+              />
+            </div>
+          </div>
+          <h1 className="sr-only">{config.appName}</h1>
           <p className="text-sm text-[var(--sat-text-muted)] leading-relaxed">{config.maintenanceMessage}</p>
           <ContactFooter
             title={config.contactFooterText}
@@ -1602,14 +1612,19 @@ export default function App() {
           sidebarCollapsed ? 'w-[72px]' : 'w-64'
         }`}
       >
-        <div className="h-16 px-3 flex items-center justify-between border-b border-[var(--sat-border)]">
+        <div className="h-16 px-3 flex items-center justify-between border-b border-[var(--sat-border)] gap-2">
           {!sidebarCollapsed && (
-            <div className="min-w-0 pr-1">
-              <div className="text-lg font-extrabold leading-tight tracking-tight sat-text-primary truncate">
-                {config.appName}
+            <div className="min-w-0 flex items-center gap-2">
+              <div className="rounded-xl bg-white px-2 py-1 shadow-sm border border-slate-200/80 shrink-0">
+                <img
+                  src="/logo-editsat.png"
+                  alt={config.appName}
+                  className="h-7 w-auto object-contain"
+                  draggable={false}
+                />
               </div>
-              <div className="text-[11px] font-bold leading-none sat-text-accent truncate mt-0.5">
-                تطوير: {config.developerName}
+              <div className="text-[10px] font-bold leading-tight sat-text-accent truncate">
+                {config.developerName}
               </div>
             </div>
           )}
@@ -1681,11 +1696,16 @@ export default function App() {
         {/* Top Bar */}
         <header className="sticky top-0 z-20 bg-[var(--sat-surface)]/95 backdrop-blur-md border-b border-[var(--sat-border)] shadow-sm px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="lg:hidden min-w-0">
-              <div className="text-base font-extrabold leading-tight sat-text-primary truncate">
-                {config.appName}
+            <div className="lg:hidden flex items-center gap-2 min-w-0">
+              <div className="rounded-lg bg-white px-1.5 py-0.5 shadow-sm border border-slate-200/80 shrink-0">
+                <img
+                  src="/logo-editsat.png"
+                  alt={config.appName}
+                  className="h-7 w-auto object-contain"
+                  draggable={false}
+                />
               </div>
-              <div className="text-[10px] font-bold leading-none sat-text-accent truncate">
+              <div className="text-[11px] font-bold leading-tight sat-text-accent truncate">
                 {navItems.find((i) => i.id === activeTab)?.label}
               </div>
             </div>

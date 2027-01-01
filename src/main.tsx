@@ -1,25 +1,15 @@
 import { createRoot } from 'react-dom/client';
-import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
+import { AppUpdateBanner } from './components/AppUpdateBanner.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { installNativeApiBridge } from './lib/apiBridge.ts';
 import './index.css';
 
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  try {
-    if (import.meta.env.PROD) {
-      registerSW({ immediate: true });
-    } else {
-      navigator.serviceWorker.getRegistrations().then((regs) => {
-        for (const reg of regs) reg.unregister().catch(() => {});
-      }).catch(() => {});
-    }
-  } catch {
-    // ignore SW registration failures inside restricted frames
-  }
-}
+installNativeApiBridge();
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
+    <AppUpdateBanner />
     <App />
   </ErrorBoundary>
 );

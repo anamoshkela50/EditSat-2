@@ -6,13 +6,19 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const appBuildId = String(Date.now());
+  const appBuiltAt = new Date().toISOString();
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(appBuildId),
+    },
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png'],
+        registerType: 'prompt',
+        includeAssets: ['favicon.png', 'apple-touch-icon.png', 'logo-editsat.png'],
         manifest: {
           id: '/',
           name: 'EditSat — محرر قنوات الريسيفر',
@@ -51,7 +57,7 @@ export default defineConfig(() => {
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /\/version\.json$/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -88,6 +94,23 @@ export default defineConfig(() => {
           type: 'module',
         },
       }),
+      {
+        name: 'emit-app-version-json',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify({ version: appBuildId, builtAt: appBuiltAt }, null, 2),
+              'utf8'
+            );
+          }
+        },
+      },
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',

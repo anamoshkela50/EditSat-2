@@ -24,6 +24,8 @@ jobs:
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web assets
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://ais-pre-u6tc7hsm72cn2zv3n4rlx7-779456208092.europe-west3.run.app' }}
         run: npx vite build
 
       - name: Set up JDK 21
@@ -34,16 +36,13 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-          accept-android-sdk-licenses: false
 
       - name: Accept Android SDK licenses and install API 35
         shell: bash
         run: |
           SDKM="$(command -v sdkmanager || echo "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager")"
           set +o pipefail
-          yes | "$SDKM" --licenses
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
           "$SDKM" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Ensure Android project files exist

@@ -354,6 +354,28 @@ async function startServer() {
     next();
   });
 
+  // Strict CORS allowlist for packaged Capacitor Android/iOS WebView origins (no wildcard)
+  const capacitorAllowedOrigins = new Set([
+    'https://localhost',
+    'http://localhost',
+    'capacitor://localhost',
+  ]);
+  app.use('/api', (req, res, next) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    if (origin && capacitorAllowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
   });
@@ -3133,6 +3155,38 @@ ${voiceRule}
       const { status, message } = formatArabicError(err);
       res.status(status).json({ error: message });
     }
+  });
+
+  const serverBootVersion = {
+    version: String(Date.now()),
+    builtAt: new Date().toISOString(),
+  };
+
+  app.get('/api/app-version', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    try {
+      if (!isDev) {
+        const versionFile = path.resolve(__dirname, 'dist', 'version.json');
+        if (fs.existsSync(versionFile)) {
+          const parsed = JSON.parse(fs.readFileSync(versionFile, 'utf8')) as {
+            version?: unknown;
+            builtAt?: unknown;
+          };
+          if (typeof parsed.version === 'string' && parsed.version.trim()) {
+            res.json({
+              version: parsed.version.trim(),
+              builtAt: typeof parsed.builtAt === 'string' ? parsed.builtAt : serverBootVersion.builtAt,
+            });
+            return;
+          }
+        }
+      }
+    } catch {
+      // Fallback to boot version below
+    }
+    res.json(serverBootVersion);
   });
 
   app.get('/api/sql/saved-lists', requireAuth, async (req: AuthRequest, res: Response) => {

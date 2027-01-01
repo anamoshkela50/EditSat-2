@@ -33,11 +33,11 @@ export const ContactFooter: React.FC<ContactFooterProps> = ({
   const hasLinks = Boolean(waUrl || tgUrl);
 
   return (
-    <div className={compact ? 'pt-4 text-center' : 'mt-8 pt-6 pb-4 border-t border-[var(--sat-border)] text-center'}>
+    <div className={compact ? 'pt-3 text-center' : 'mt-8 pt-6 pb-4 border-t border-[var(--sat-border)] text-center'}>
       {hasLinks && (
-        <div className="flex flex-col items-center gap-3 mb-4">
-          <p className="text-sm font-bold text-[var(--sat-text)]">{title}</p>
-          <div className="flex flex-wrap items-center justify-center gap-3.5">
+        <div className={compact ? 'flex flex-col items-center gap-2 mb-2.5' : 'flex flex-col items-center gap-3 mb-4'}>
+          <p className={compact ? 'text-xs font-bold text-[var(--sat-text)]' : 'text-sm font-bold text-[var(--sat-text)]'}>{title}</p>
+          <div className={compact ? 'flex flex-wrap items-center justify-center gap-2.5' : 'flex flex-wrap items-center justify-center gap-3.5'}>
             {waUrl && (
               <a
                 href={waUrl}
@@ -45,9 +45,13 @@ export const ContactFooter: React.FC<ContactFooterProps> = ({
                 rel="noopener noreferrer"
                 aria-label="واتساب"
                 title="واتساب"
-                className="group inline-flex items-center gap-2.5 min-h-[48px] px-6 py-3 rounded-2xl bg-[#1DA851] text-white font-extrabold text-[15px] shadow-sm hover:brightness-95 active:scale-[0.98] transition"
+                className={
+                  compact
+                    ? 'group inline-flex items-center gap-2 min-h-[40px] px-5 py-2 rounded-xl bg-[#1DA851] text-white font-extrabold text-sm shadow-sm hover:brightness-95 active:scale-[0.98] transition'
+                    : 'group inline-flex items-center gap-2.5 min-h-[48px] px-6 py-3 rounded-2xl bg-[#1DA851] text-white font-extrabold text-[15px] shadow-sm hover:brightness-95 active:scale-[0.98] transition'
+                }
               >
-                <WhatsAppIcon className="w-6 h-6 shrink-0" />
+                <WhatsAppIcon className={compact ? 'w-5 h-5 shrink-0' : 'w-6 h-6 shrink-0'} />
                 <span>واتساب</span>
               </a>
             )}
@@ -58,9 +62,13 @@ export const ContactFooter: React.FC<ContactFooterProps> = ({
                 rel="noopener noreferrer"
                 aria-label="تليجرام"
                 title="تليجرام"
-                className="group inline-flex items-center gap-2.5 min-h-[48px] px-6 py-3 rounded-2xl bg-[#1E88C7] text-white font-extrabold text-[15px] shadow-sm hover:brightness-95 active:scale-[0.98] transition"
+                className={
+                  compact
+                    ? 'group inline-flex items-center gap-2 min-h-[40px] px-5 py-2 rounded-xl bg-[#1E88C7] text-white font-extrabold text-sm shadow-sm hover:brightness-95 active:scale-[0.98] transition'
+                    : 'group inline-flex items-center gap-2.5 min-h-[48px] px-6 py-3 rounded-2xl bg-[#1E88C7] text-white font-extrabold text-[15px] shadow-sm hover:brightness-95 active:scale-[0.98] transition'
+                }
               >
-                <TelegramIcon className="w-6 h-6 shrink-0" />
+                <TelegramIcon className={compact ? 'w-5 h-5 shrink-0' : 'w-6 h-6 shrink-0'} />
                 <span>تليجرام</span>
               </a>
             )}
