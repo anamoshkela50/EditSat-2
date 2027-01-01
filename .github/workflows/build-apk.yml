@@ -36,13 +36,16 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          accept-android-sdk-licenses: false
 
       - name: Accept Android SDK licenses and install API 35
         shell: bash
         run: |
           SDKM="$(command -v sdkmanager || echo "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager")"
           set +o pipefail
-          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          yes | "$SDKM" --licenses
           "$SDKM" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Ensure Android project files exist
