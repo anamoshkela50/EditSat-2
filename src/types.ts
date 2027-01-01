@@ -195,6 +195,7 @@ export interface AppConfig {
   showImportTab: boolean;
   showFirmwareTab: boolean;
   showBissTab: boolean;
+  showAiChatBubble?: boolean;
   enableArabize: boolean;
   enableExportAll: boolean;
   navLabels: NavLabels;
@@ -376,6 +377,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   showImportTab: true,
   showFirmwareTab: true,
   showBissTab: true,
+  showAiChatBubble: false,
   enableArabize: true,
   enableExportAll: true,
   navLabels: {

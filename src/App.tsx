@@ -96,6 +96,7 @@ import {
   restorePersistentSession,
   savePersistentSession,
 } from './lib/deviceAuth';
+import { APP_VERSION } from './lib/appVersion';
 import { auth, db, googleProvider, isOwnerEmail, testConnection } from './lib/firebase';
 import {
   exportAsCsv,
@@ -923,6 +924,7 @@ export default function App() {
       showImportTab: next.showImportTab,
       showFirmwareTab: next.showFirmwareTab,
       showBissTab: next.showBissTab,
+      showAiChatBubble: Boolean(next.showAiChatBubble),
       enableArabize: next.enableArabize,
       enableExportAll: next.enableExportAll,
       navLabels: next.navLabels,
@@ -1518,7 +1520,9 @@ export default function App() {
       { id: 'transfer', label: nl.transfer, shortLabel: 'نقل قمر', icon: Send, group: 'editor' },
       { id: 'satellites', label: nl.satellites, shortLabel: 'الأقمار', icon: Globe2, group: 'encyclopedia' },
       { id: 'devices', label: nl.devices, shortLabel: 'الأجهزة', icon: Cpu, group: 'encyclopedia' },
-      { id: 'firmware', label: nl.firmware, shortLabel: 'السوفتات', icon: FolderArchive, group: 'encyclopedia' },
+      ...(isOwnerPanelUnlocked || config.showFirmwareTab
+        ? [{ id: 'firmware' as const, label: nl.firmware, shortLabel: 'السوفتات', icon: FolderArchive, group: 'encyclopedia' as const }]
+        : []),
       { id: 'codes', label: nl.codes, shortLabel: 'الأكواد', icon: KeyRound, group: 'tools' },
       { id: 'ai', label: nl.ai, shortLabel: 'AI', icon: Sparkles, group: 'tools' },
       { id: 'history', label: nl.history, shortLabel: 'السجل', icon: History, group: 'tools' },
@@ -1534,7 +1538,7 @@ export default function App() {
       if (b.id === 'owner') return -1;
       return (rank.get(a.id) ?? 99) - (rank.get(b.id) ?? 99);
     });
-  }, [config.navLabels, config.navOrder, isOwnerPanelUnlocked]);
+  }, [config.navLabels, config.navOrder, config.showFirmwareTab, isOwnerPanelUnlocked]);
 
   const navGroups = useMemo(
     () => [
@@ -1549,7 +1553,7 @@ export default function App() {
   // Keep current page URL hash + localStorage synchronized across refreshes
   useEffect(() => {
     if (!session) return;
-    if (activeTab === 'owner' && !isOwnerPanelUnlocked) {
+    if ((activeTab === 'owner' && !isOwnerPanelUnlocked) || (activeTab === 'firmware' && !isOwnerPanelUnlocked && !config.showFirmwareTab)) {
       if (authReady && ownerCheckDone) {
         setActiveTab('satellites');
       }
@@ -1712,6 +1716,11 @@ export default function App() {
             <LogOut className="w-4 h-4 shrink-0" />
             {!sidebarCollapsed && <span>تسجيل الخروج</span>}
           </button>
+          {!sidebarCollapsed && (
+            <div dir="ltr" className="text-center font-mono-data text-[10px] font-semibold text-[var(--sat-text-muted)] pt-2">
+              EditSat v{APP_VERSION}
+            </div>
+          )}
         </div>
       </aside>
 
@@ -2978,13 +2987,15 @@ export default function App() {
         </div>
       )}
 
-      <FloatingAiBubble
-        activeDataset={dataset}
-        activeSatellites={satellites}
-        activeChannels={channels}
-        notify={showToast}
-        hidden={activeTab === 'ai'}
-      />
+      {Boolean(config.showAiChatBubble) && (
+        <FloatingAiBubble
+          activeDataset={dataset}
+          activeSatellites={satellites}
+          activeChannels={channels}
+          notify={showToast}
+          hidden={activeTab === 'ai'}
+        />
+      )}
 
       <OfflineIndicator />
     </div>

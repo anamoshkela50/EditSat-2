@@ -12,7 +12,12 @@ import {
   restoreLocalPasskeyMeta,
   type LocalPasskeyMeta,
 } from '../lib/deviceAuth';
-import { isNativeApiConfigured } from '../lib/apiBridge';
+import {
+  isNativeApiConfigured,
+  isNativeCapacitorRuntime,
+  saveNativeApiBaseUrl,
+} from '../lib/apiBridge';
+import { APP_VERSION } from '../lib/appVersion';
 import { auth, db, googleProvider, isOwnerEmail } from '../lib/firebase';
 import { maskAccessCode, normalizeAccessCode, sha256Hex } from '../lib/utils';
 import type { AppConfig, AuthSession } from '../types';
@@ -66,6 +71,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [ownerLoading, setOwnerLoading] = useState(false);
   const [ownerGoogleLoading, setOwnerGoogleLoading] = useState(false);
   const [ownerPasskeyRegistered, setOwnerPasskeyRegistered] = useState(false);
+  const [apiReady, setApiReady] = useState(() => isNativeApiConfigured());
+  const [serverUrlDraft, setServerUrlDraft] = useState('');
+  const [serverUrlSaving, setServerUrlSaving] = useState(false);
+  const isNativeApk = isNativeCapacitorRuntime();
 
   const tapCountRef = useRef(0);
   const tapTimerRef = useRef<number | null>(null);
@@ -359,8 +368,39 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
+  const handleSaveServerUrl = async () => {
+    setError('');
+    const saved = saveNativeApiBaseUrl(serverUrlDraft);
+    if (!saved) {
+      setError('أدخل رابط نشر عام صحيح يبدأ بـ https:// (وليس رابط ais-pre المؤقت).');
+      return;
+    }
+    setServerUrlSaving(true);
+    try {
+      const resp = await fetch('/api/owner/status', { credentials: 'include' });
+      const data = (await resp.json().catch(() => ({}))) as { configured?: boolean; source?: string };
+      if (!resp.ok) {
+        setError('تم حفظ الرابط لكن الخادم لم يستجب بعد. تأكد من نشر السيرفر وعمله.');
+        setApiReady(true);
+        return;
+      }
+      setApiReady(true);
+      setOwnerStatus(data?.source === 'unset' || data?.configured === false ? 'unset' : 'ready');
+    } catch {
+      setError('تعذّر الوصول إلى الرابط. تأكد من أنه يعمل على الإنترنت ويبدأ بـ https://');
+    } finally {
+      setServerUrlSaving(false);
+    }
+  };
+
   const handleOwnerGoogleLogin = async () => {
     setError('');
+    if (isNativeApk) {
+      setError(
+        'تسجيل دخول Google داخل نسخة APK غير مدعوم مباشرة من Google WebView (يُظهر خطأ Invalid Action). ادخل بكلمة مرور المالك أو البصمة، أو افتح التطبيق من المتصفح للدخول بحساب Google.'
+      );
+      return;
+    }
     setOwnerGoogleLoading(true);
     try {
       const res = await signInWithPopup(auth, googleProvider);
@@ -402,8 +442,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       const msg = err instanceof Error ? err.message : '';
       if (/popup-blocked|popup-closed-by-user/i.test(msg)) {
         setError('تم إغلاق نافذة Google أو حظرها. اسمح بالنوافذ المنبثقة وحاول مجدداً.');
-      } else if (/unauthorized-domain/i.test(msg)) {
-        setError('النطاق الحالي غير مضاف في إعدادات تسجيل دخول Google.');
+      } else if (/unauthorized-domain|invalid-action|requested action is invalid/i.test(msg)) {
+        setError(
+          'تسجيل دخول Google غير متاح على هذا النطاق أو داخل نافذة APK. استخدم باسورد المالك أو افتح نسخة المتصفح.'
+        );
       } else {
         setError('تعذّر تسجيل الدخول بحساب Google. حاول مرة أخرى.');
       }
@@ -514,44 +556,44 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   return (
-    <div className="min-h-[100dvh] flex items-center justify-center p-3 sm:p-6 bg-[var(--sat-canvas)]">
+    <div className="min-h-[100dvh] flex items-center justify-center p-4 sm:p-6 bg-[var(--sat-canvas)]">
       {/* Main centered card */}
-      <div className="w-full max-w-md mx-auto">
-        <div className="relative sat-card rounded-3xl p-5 sm:p-6 shadow-sm">
+      <div className="w-full max-w-[430px] mx-auto">
+        <div className="relative sat-card rounded-3xl p-6 sm:p-8 shadow-md">
           {/* Dark-mode toggle inside the card frame */}
           <button
             type="button"
             onClick={onToggleTheme}
             aria-label="تبديل المظهر"
-            className="absolute top-3.5 left-3.5 h-9 w-9 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] flex items-center justify-center hover:brightness-95 active:scale-95 transition cursor-pointer z-10"
+            className="absolute top-4 left-4 h-10 w-10 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] flex items-center justify-center hover:brightness-95 active:scale-95 transition cursor-pointer z-10"
           >
-            {isDark ? <Sun className="w-4 h-4 sat-text-accent" /> : <Moon className="w-4 h-4 sat-text-primary" />}
+            {isDark ? <Sun className="w-5 h-5 sat-text-accent" /> : <Moon className="w-5 h-5 sat-text-primary" />}
           </button>
 
-          <div className="flex flex-col items-center text-center mb-3.5 pt-1">
+          <div className="flex flex-col items-center text-center mb-5 pt-1">
             <button
               type="button"
               onClick={registerSecretTap}
               aria-label={config.appName}
-              className="rounded-2xl bg-white px-3 py-1.5 shadow-sm border border-slate-200/80 active:scale-95 transition select-none cursor-pointer"
+              className="rounded-2xl bg-white px-4 py-2 shadow-sm border border-slate-200/80 active:scale-95 transition select-none cursor-pointer"
             >
               <img
                 src="/logo-editsat.png"
                 alt={config.appName}
-                className="h-14 sm:h-16 w-auto max-w-[190px] object-contain"
+                className="h-[74px] sm:h-20 w-auto max-w-[220px] object-contain"
                 draggable={false}
               />
             </button>
             <h1 className="sr-only">{config.appName}</h1>
           </div>
 
-          <form onSubmit={handleCodeSubmit} className="space-y-3">
+          <form onSubmit={handleCodeSubmit} className="space-y-3.5">
             <div>
-              <label htmlFor="access-code-input" className="block text-xs font-bold mb-1">
+              <label htmlFor="access-code-input" className="block text-sm font-bold mb-1.5">
                 كود الدخول
               </label>
               <div className="relative">
-                <KeyRound className="w-4 h-4 text-[var(--sat-text-muted)] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <KeyRound className="w-5 h-5 text-[var(--sat-text-muted)] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="access-code-input"
                   type="text"
@@ -561,13 +603,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   placeholder="SAT-XXXX-XXXX"
                   autoComplete="off"
                   spellCheck={false}
-                  className="w-full min-h-[44px] pr-10 pl-4 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm sm:text-base font-semibold tracking-wider text-[var(--sat-text)] focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
+                  className="w-full min-h-[48px] pr-11 pl-4 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-base font-semibold tracking-wider text-[var(--sat-text)] focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
                 />
               </div>
             </div>
 
             {error && (
-              <div className="rounded-xl bg-[var(--sat-danger-soft)] border border-[var(--sat-danger)]/25 px-3 py-2 text-xs sm:text-sm font-medium sat-text-danger leading-snug break-words">
+              <div className="rounded-xl bg-[var(--sat-danger-soft)] border border-[var(--sat-danger)]/25 px-3.5 py-2.5 text-xs sm:text-sm font-medium sat-text-danger leading-relaxed break-words">
                 {error}
               </div>
             )}
@@ -575,7 +617,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <button
               type="submit"
               disabled={loading || bioLoading || ownerLoading || !codeInput.trim()}
-              className="w-full min-h-[44px] rounded-xl sat-btn-primary text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-60 active:scale-[0.99] cursor-pointer"
+              className="w-full min-h-[48px] rounded-xl sat-btn-primary text-[15px] font-bold flex items-center justify-center gap-2 transition disabled:opacity-60 active:scale-[0.99] cursor-pointer"
             >
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
               <span>دخول</span>
@@ -586,25 +628,51 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             type="button"
             onClick={handleBiometricLogin}
             disabled={bioLoading || loading || ownerLoading}
-            className="w-full mt-2.5 min-h-[44px] rounded-xl border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)] sat-text-primary text-sm font-bold flex items-center justify-center gap-2 hover:brightness-95 transition disabled:opacity-60 active:scale-[0.99] cursor-pointer"
+            className="w-full mt-3 min-h-[48px] rounded-xl border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)] sat-text-primary text-[15px] font-bold flex items-center justify-center gap-2 hover:brightness-95 transition disabled:opacity-60 active:scale-[0.99] cursor-pointer"
           >
             {bioLoading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-5 h-5 animate-spin" />
             ) : (
-              <Fingerprint className="w-4 h-4" />
+              <Fingerprint className="w-5 h-5" />
             )}
             <span>الدخول بالبصمة</span>
           </button>
 
           {showOwnerAccess && (
-            <form onSubmit={handleOwnerPasswordSubmit} className="mt-3.5 pt-3.5 border-t border-[var(--sat-border)] space-y-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-bold sat-text-primary">
+            <form onSubmit={handleOwnerPasswordSubmit} className="mt-4 pt-4 border-t border-[var(--sat-border)] space-y-3">
+              <div className="flex items-center gap-1.5 text-sm font-bold sat-text-primary">
                 <ShieldCheck className="w-4 h-4" />
                 <span>{ownerStatus === 'unset' ? 'إعداد باسورد المالك' : 'دخول المالك'}</span>
               </div>
 
+              {isNativeApk && !apiReady && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 space-y-2">
+                  <div className="text-xs font-bold text-amber-800 dark:text-amber-300 leading-relaxed">
+                    لربط نسخة الأندرويد بالخادم بدون إعادة بناء APK، الصق رابط النشر العام (`https://...`):
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      dir="ltr"
+                      value={serverUrlDraft}
+                      onChange={(e) => setServerUrlDraft(e.target.value)}
+                      placeholder="https://your-app.run.app"
+                      className="flex-1 min-w-0 min-h-[40px] px-2.5 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface)] font-mono-data text-xs focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={serverUrlSaving || !serverUrlDraft.trim()}
+                      onClick={() => void handleSaveServerUrl()}
+                      className="min-h-[40px] px-3 rounded-xl sat-btn-primary text-xs font-bold shrink-0 disabled:opacity-60 cursor-pointer"
+                    >
+                      {serverUrlSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'حفظ'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {ownerStatus === 'loading' ? (
-                <div className="min-h-[40px] flex items-center justify-center">
+                <div className="min-h-[44px] flex items-center justify-center">
                   <Loader2 className="w-5 h-5 animate-spin sat-text-primary" />
                 </div>
               ) : (
@@ -617,7 +685,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       onChange={(e) => setOwnerPassword(e.target.value)}
                       placeholder={ownerStatus === 'unset' ? 'اختر باسورد جديد' : 'باسورد المالك'}
                       autoComplete="current-password"
-                      className="w-full min-h-[42px] pl-10 pr-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
+                      className="w-full min-h-[46px] pl-10 pr-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
                     />
                     <button
                       type="button"
@@ -637,14 +705,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       onChange={(e) => setOwnerConfirmPassword(e.target.value)}
                       placeholder="تأكيد الباسورد"
                       autoComplete="new-password"
-                      className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
+                      className="w-full min-h-[46px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-center font-mono-data text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
                     />
                   )}
 
                   <button
                     type="submit"
                     disabled={ownerLoading || ownerGoogleLoading || bioLoading || !ownerPassword.trim()}
-                    className="w-full min-h-[42px] rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm font-bold flex items-center justify-center gap-2 hover:brightness-95 transition disabled:opacity-60 cursor-pointer"
+                    className="w-full min-h-[46px] rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm font-bold flex items-center justify-center gap-2 hover:brightness-95 transition disabled:opacity-60 cursor-pointer"
                   >
                     {ownerLoading ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -656,12 +724,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </>
               )}
 
-              <div className="grid grid-cols-2 gap-2 pt-0.5">
+              <div className="grid grid-cols-2 gap-2.5 pt-0.5">
                 <button
                   type="button"
                   disabled={ownerGoogleLoading || ownerLoading || bioLoading}
                   onClick={handleOwnerGoogleLogin}
-                  className="min-h-[40px] px-2.5 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface)] text-xs font-bold flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition disabled:opacity-60 cursor-pointer"
+                  className="min-h-[44px] px-3 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface)] text-xs font-bold flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition disabled:opacity-60 cursor-pointer"
                 >
                   {ownerGoogleLoading ? (
                     <Loader2 className="w-4 h-4 animate-spin sat-text-primary" />
@@ -679,7 +747,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   type="button"
                   disabled={bioLoading || ownerLoading || ownerGoogleLoading}
                   onClick={handleOwnerBiometricLogin}
-                  className="min-h-[40px] px-2.5 rounded-xl border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)] sat-text-primary text-xs font-bold flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition disabled:opacity-60 cursor-pointer"
+                  className="min-h-[44px] px-3 rounded-xl border border-[var(--sat-primary)]/40 bg-[var(--sat-primary-soft)] sat-text-primary text-xs font-bold flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition disabled:opacity-60 cursor-pointer"
                 >
                   {bioLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Fingerprint className="w-4 h-4 shrink-0" />}
                   <span className="truncate">بصمة المالك</span>
@@ -695,6 +763,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             developerName={config.developerName}
             compact
           />
+
+          <div dir="ltr" className="mt-2 text-center font-mono-data text-[11px] font-semibold text-[var(--sat-text-muted)]">
+            الإصدار v{APP_VERSION}
+          </div>
         </div>
       </div>
     </div>

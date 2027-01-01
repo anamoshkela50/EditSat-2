@@ -2150,6 +2150,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                 ['showImportTab', 'إظهار تبويب الاستيراد'],
                 ['showFirmwareTab', 'إظهار تبويب السوفتات'],
                 ['showBissTab', 'إظهار تبويب شفرات BISS'],
+                ['showAiChatBubble', 'إظهار الدائرة المنبثقة للشات (AI)'],
                 ['enableArabize', 'تفعيل ميزة التعريب'],
                 ['enableExportAll', 'تفعيل زر حفظ بكل الصيغ'],
               ] as const
@@ -2157,7 +2158,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
               <label key={key} className="flex items-center gap-2.5 p-3 rounded-xl bg-[var(--sat-surface-muted)] cursor-pointer text-xs font-bold">
                 <input
                   type="checkbox"
-                  checked={draft[key]}
+                  checked={Boolean(draft[key])}
                   onChange={(e) => setDraft({ ...draft, [key]: e.target.checked })}
                   className="w-4 h-4 accent-[var(--sat-primary)]"
                 />

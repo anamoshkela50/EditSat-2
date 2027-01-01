@@ -34,6 +34,7 @@
         "showImportTab": { "type": "boolean" },
         "showFirmwareTab": { "type": "boolean" },
         "showBissTab": { "type": "boolean" },
+        "showAiChatBubble": { "type": "boolean" },
         "enableArabize": { "type": "boolean" },
         "enableExportAll": { "type": "boolean" },
         "navLabels": { "type": "object" },

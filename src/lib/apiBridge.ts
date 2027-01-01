@@ -1,3 +1,5 @@
+const LS_CUSTOM_API_BASE_URL = 'editsat_live_api_url_v1';
+
 type CapacitorGlobal = {
   isNativePlatform?: () => boolean;
 };
@@ -10,24 +12,60 @@ export function isNativeCapacitorRuntime(): boolean {
   return false;
 }
 
+export function validateLiveServerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || !/^https:\/\//i.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    // Block temporary AI Studio preview/dev hosts that fail DNS outside AI Studio
+    if (host.startsWith('ais-pre-') || host.startsWith('ais-dev-')) {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
 export function getNativeApiBaseUrl(): string {
+  // 1) Prefer build-time VITE_API_BASE_URL from GitHub Actions / environment
   const configured =
     typeof import.meta.env.VITE_API_BASE_URL === 'string'
       ? import.meta.env.VITE_API_BASE_URL.trim()
       : '';
-  if (!configured || !/^https:\/\//i.test(configured)) {
-    return '';
-  }
-  // Never route native APK traffic to non-public AI Studio preview/dev hosts that fail DNS externally
+  const validEnv = validateLiveServerUrl(configured);
+  if (validEnv) return validEnv;
+
+  // 2) Fallback to owner-saved published HTTPS server URL (avoids rebuilding APK just to change URL)
   try {
-    const host = new URL(configured).hostname.toLowerCase();
-    if (host.startsWith('ais-pre-') || host.startsWith('ais-dev-')) {
-      return '';
-    }
+    const saved = localStorage.getItem(LS_CUSTOM_API_BASE_URL) || '';
+    const validSaved = validateLiveServerUrl(saved);
+    if (validSaved) return validSaved;
   } catch {
-    return '';
+    // ignore storage errors
   }
-  return configured.replace(/\/+$/, '');
+
+  return '';
+}
+
+export function saveNativeApiBaseUrl(rawUrl: string): boolean {
+  const valid = validateLiveServerUrl(rawUrl);
+  if (!valid) return false;
+  try {
+    localStorage.setItem(LS_CUSTOM_API_BASE_URL, valid);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearNativeApiBaseUrl(): void {
+  try {
+    localStorage.removeItem(LS_CUSTOM_API_BASE_URL);
+  } catch {
+    // ignore
+  }
 }
 
 export function isNativeApiConfigured(): boolean {
@@ -39,9 +77,9 @@ let bridgeInstalled = false;
 
 /**
  * Inside the packaged Capacitor Android APK, the WebView serves static files from
- * https://localhost (with no local Express server). This bridge transparently
+ * https://localhost (with no local Express server). This bridge dynamically
  * forwards relative /api/* requests to the published HTTPS backend configured via
- * VITE_API_BASE_URL during build time.
+ * VITE_API_BASE_URL or saved once by the owner inside the app.
  */
 export function installNativeApiBridge(): void {
   if (bridgeInstalled || typeof window === 'undefined' || typeof window.fetch !== 'function') {
@@ -52,10 +90,11 @@ export function installNativeApiBridge(): void {
   }
   bridgeInstalled = true;
 
-  const baseUrl = getNativeApiBaseUrl();
   const originalFetch = window.fetch.bind(window);
 
   window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const baseUrl = getNativeApiBaseUrl();
+
     if (!baseUrl) {
       const isApiString = typeof input === 'string' && input.startsWith('/api/');
       const isApiUrl =
@@ -79,7 +118,7 @@ export function installNativeApiBridge(): void {
           new Response(
             JSON.stringify({
               error:
-                'لم يتم ضبط رابط الخادم المنشور (VITE_API_BASE_URL) في هذه النسخة. يرجى نشر الخادم وتحديث الرابط ثم إعادة بناء التطبيق.',
+                'أدخل رابط الخادم المنشور (HTTPS) بالأسفل أو اضبط VITE_API_BASE_URL وأعد بناء APK.',
               code: 'API_BASE_URL_MISSING',
             }),
             {

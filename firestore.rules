@@ -56,7 +56,7 @@ service cloud.firestore {
           'lightPrimary', 'lightAccent', 'lightDanger', 'lightCanvas',
           'darkPrimary', 'darkAccent', 'darkDanger', 'darkCanvas',
           'defaultTheme', 'defaultViewMode', 'cardsDensity',
-          'showSatellitesTab', 'showImportTab', 'showFirmwareTab', 'showBissTab',
+          'showSatellitesTab', 'showImportTab', 'showFirmwareTab', 'showBissTab', 'showAiChatBubble',
           'enableArabize', 'enableExportAll', 'navLabels', 'mobileNavOrder', 'navOrder', 'customLinks',
           'updatedAt', 'updatedBy'
         ])
@@ -91,6 +91,7 @@ service cloud.firestore {
         && (!('showImportTab' in data) || data.showImportTab is bool)
         && (!('showFirmwareTab' in data) || data.showFirmwareTab is bool)
         && (!('showBissTab' in data) || data.showBissTab is bool)
+        && (!('showAiChatBubble' in data) || data.showAiChatBubble is bool)
         && (!('enableArabize' in data) || data.enableArabize is bool)
         && (!('enableExportAll' in data) || data.enableExportAll is bool)
         && (!('navLabels' in data) || (data.navLabels is map && data.navLabels.size() <= 20))

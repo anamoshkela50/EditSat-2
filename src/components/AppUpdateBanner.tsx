@@ -1,5 +1,5 @@
 import { doc, onSnapshot } from 'firebase/firestore';
-import { Download, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
+import { CheckCircle2, Download, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
 import { isNativeCapacitorRuntime } from '../lib/apiBridge';
@@ -17,6 +17,7 @@ declare const __APP_BUILD_ID__: string | undefined;
 const VERSION_CHECK_INTERVAL_MS = 2 * 60 * 1000; // Every 2 minutes
 const SW_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Every 5 minutes
 const LS_DISMISSED_UPDATE_KEY = 'editsat_dismissed_update_version_v1';
+const LS_LAST_SEEN_VERSION_KEY = 'editsat_last_seen_app_version_v1';
 
 interface VersionPayload {
   version?: string;
@@ -34,6 +35,22 @@ function readDismissedVersion(): string {
 function saveDismissedVersion(version: string): void {
   try {
     localStorage.setItem(LS_DISMISSED_UPDATE_KEY, normalizeVersion(version));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readLastSeenVersion(): string {
+  try {
+    return localStorage.getItem(LS_LAST_SEEN_VERSION_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveLastSeenVersion(version: string): void {
+  try {
+    localStorage.setItem(LS_LAST_SEEN_VERSION_KEY, normalizeVersion(version));
   } catch {
     // ignore storage errors
   }
@@ -128,6 +145,7 @@ export const AppUpdateBanner: React.FC = () => {
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
   const [pwaDismissed, setPwaDismissed] = useState(false);
   const [updating, setUpdating] = useState(false);
+  const [showJustUpdated, setShowJustUpdated] = useState(false);
 
   const initialVersionRef = useRef<string | null>(
     import.meta.env.PROD && typeof __APP_BUILD_ID__ === 'string' && __APP_BUILD_ID__.trim()
@@ -193,6 +211,19 @@ export const AppUpdateBanner: React.FC = () => {
     return () => {
       if (unsub) unsub();
     };
+  }, []);
+
+  // Show a one-time confirmation message when the user opens a newly updated version
+  useEffect(() => {
+    const prev = readLastSeenVersion();
+    const shouldNotify = Boolean(prev && compareVersions(APP_VERSION, prev) > 0);
+    saveLastSeenVersion(APP_VERSION);
+    if (!shouldNotify) return;
+    setShowJustUpdated(true);
+    const hideTimer = window.setTimeout(() => {
+      setShowJustUpdated(false);
+    }, 9000);
+    return () => window.clearTimeout(hideTimer);
   }, []);
 
   useEffect(() => {
@@ -458,8 +489,47 @@ export const AppUpdateBanner: React.FC = () => {
     );
   }
 
-  // Subtle Web PWA refresh banner when a new web bundle is deployed
-  if (!pwaUpdateAvailable || pwaDismissed || isNative) return null;
+  // Subtle one-time confirmation banner after upgrading to a newer version
+  const shouldShowJustUpdated = showJustUpdated && !showReleaseModal;
+  const shouldShowPwaBanner = pwaUpdateAvailable && !pwaDismissed && !isNative;
+
+  if (!shouldShowPwaBanner && !shouldShowJustUpdated) return null;
+
+  if (shouldShowJustUpdated && !shouldShowPwaBanner) {
+    return (
+      <div
+        dir="rtl"
+        role="status"
+        aria-live="polite"
+        className="fixed top-3 left-1/2 z-[120] w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 rounded-2xl border border-emerald-200 bg-white/95 p-3.5 shadow-xl backdrop-blur-md dark:border-emerald-500/40 dark:bg-slate-900/95"
+      >
+        <div className="flex items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
+            <CheckCircle2 className="h-4.5 w-4.5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold text-slate-900 dark:text-slate-50">
+              تم تحديث التطبيق بنجاح إلى الإصدار{' '}
+              <span dir="ltr" className="font-mono-data">
+                v{APP_VERSION}
+              </span>
+            </p>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+              أصبحت تستخدم الآن أحدث نسخة من EditSat مع آخر التحسينات والإصلاحات.
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="إغلاق رسالة التحديث"
+            onClick={() => setShowJustUpdated(false)}
+            className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
