@@ -75,8 +75,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   });
   const [ownerStatus, setOwnerStatus] = useState<'loading' | 'ready' | 'unset'>('loading');
   const [ownerPassword, setOwnerPassword] = useState('');
-  const [ownerConfirmPassword, setOwnerConfirmPassword] = useState('');
-  const [activeOwnerField, setActiveOwnerField] = useState<'password' | 'confirm'>('password');
   const [showOwnerPw, setShowOwnerPw] = useState(false);
   const [ownerLoading, setOwnerLoading] = useState(false);
   const [ownerPasskeyRegistered, setOwnerPasskeyRegistered] = useState(() =>
@@ -510,15 +508,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setError('أدخل باسورد المالك.');
       return;
     }
-    if (ownerStatus === 'unset') {
-      if (pw.length < 4 || pw.length > 64) {
-        setError('يجب أن يكون الباسورد بين 4 و64 حرفاً أو رقماً.');
-        return;
-      }
-      if (pw !== ownerConfirmPassword.trim()) {
-        setError('كلمتا المرور غير متطابقتين.');
-        return;
-      }
+    if (ownerStatus === 'unset' && (pw.length < 4 || pw.length > 64)) {
+      setError('يجب أن يكون الباسورد بين 4 و64 حرفاً أو رقماً.');
+      return;
     }
 
     // Standalone APK mode: verify/set PBKDF2-salted owner password locally on device with zero server requests
@@ -535,7 +527,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         }
         setOwnerStatus('ready');
         setOwnerPassword('');
-        setOwnerConfirmPassword('');
         onAuthenticated(
           {
             mode: 'owner',
@@ -578,7 +569,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         return;
       }
       setOwnerPassword('');
-      setOwnerConfirmPassword('');
       onAuthenticated(
         {
           mode: 'owner',
@@ -599,34 +589,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     (digit: string) => {
       if (ownerLoading || bioLoading || ownerStatus === 'loading') return;
       setError('');
-      if (ownerStatus === 'unset' && activeOwnerField === 'confirm') {
-        setOwnerConfirmPassword((prev) => (prev.length < MAX_OWNER_PIN_LEN ? prev + digit : prev));
-      } else {
-        setOwnerPassword((prev) => (prev.length < MAX_OWNER_PIN_LEN ? prev + digit : prev));
-      }
+      setOwnerPassword((prev) => (prev.length < MAX_OWNER_PIN_LEN ? prev + digit : prev));
     },
-    [activeOwnerField, bioLoading, ownerLoading, ownerStatus]
+    [bioLoading, ownerLoading, ownerStatus]
   );
 
   const backspaceOwnerDigit = useCallback(() => {
     if (ownerLoading || bioLoading || ownerStatus === 'loading') return;
     setError('');
-    if (ownerStatus === 'unset' && activeOwnerField === 'confirm') {
-      setOwnerConfirmPassword((prev) => prev.slice(0, -1));
-    } else {
-      setOwnerPassword((prev) => prev.slice(0, -1));
-    }
-  }, [activeOwnerField, bioLoading, ownerLoading, ownerStatus]);
+    setOwnerPassword((prev) => prev.slice(0, -1));
+  }, [bioLoading, ownerLoading, ownerStatus]);
 
   const clearOwnerDigits = useCallback(() => {
     if (ownerLoading || bioLoading || ownerStatus === 'loading') return;
     setError('');
-    if (ownerStatus === 'unset' && activeOwnerField === 'confirm') {
-      setOwnerConfirmPassword('');
-    } else {
-      setOwnerPassword('');
-    }
-  }, [activeOwnerField, bioLoading, ownerLoading, ownerStatus]);
+    setOwnerPassword('');
+  }, [bioLoading, ownerLoading, ownerStatus]);
 
   useEffect(() => {
     if (!showOwnerAccess || ownerStatus === 'loading') return;
@@ -760,50 +738,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
               ) : (
                 <>
-                  <div className={ownerStatus === 'unset' ? 'grid grid-cols-1 gap-2' : ''}>
-                    <div
-                      onClick={() => setActiveOwnerField('password')}
-                      className={`relative rounded-xl border transition cursor-pointer ${
-                        activeOwnerField === 'password' || ownerStatus !== 'unset'
-                          ? 'border-[var(--sat-primary)] ring-2 ring-[var(--sat-primary)]/20 bg-[var(--sat-surface-muted)]'
-                          : 'border-[var(--sat-border)] bg-[var(--sat-surface-muted)]/70'
-                      }`}
-                    >
-                      <input
-                        type={showOwnerPw ? 'text' : 'password'}
-                        dir="ltr"
-                        readOnly
-                        inputMode="none"
-                        value={ownerPassword}
-                        onFocus={() => setActiveOwnerField('password')}
-                        placeholder={ownerStatus === 'unset' ? 'اختر باسورد جديد' : 'أدخل باسورد المالك'}
-                        autoComplete="off"
-                        className="w-full min-h-[48px] px-4 rounded-xl bg-transparent text-center font-mono-data text-xl font-bold tracking-[0.28em] text-[var(--sat-text)] placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:text-[var(--sat-text-muted)] focus:outline-none cursor-pointer select-none"
-                      />
-                    </div>
-
-                    {ownerStatus === 'unset' && (
-                      <div
-                        onClick={() => setActiveOwnerField('confirm')}
-                        className={`relative rounded-xl border transition cursor-pointer ${
-                          activeOwnerField === 'confirm'
-                            ? 'border-[var(--sat-primary)] ring-2 ring-[var(--sat-primary)]/20 bg-[var(--sat-surface-muted)]'
-                            : 'border-[var(--sat-border)] bg-[var(--sat-surface-muted)]/70'
-                        }`}
-                      >
-                        <input
-                          type={showOwnerPw ? 'text' : 'password'}
-                          dir="ltr"
-                          readOnly
-                          inputMode="none"
-                          value={ownerConfirmPassword}
-                          onFocus={() => setActiveOwnerField('confirm')}
-                          placeholder="تأكيد الباسورد"
-                          autoComplete="off"
-                          className="w-full min-h-[48px] px-4 rounded-xl bg-transparent text-center font-mono-data text-xl font-bold tracking-[0.28em] text-[var(--sat-text)] placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:text-[var(--sat-text-muted)] focus:outline-none cursor-pointer select-none"
-                        />
-                      </div>
-                    )}
+                  <div className="relative rounded-xl border border-[var(--sat-primary)] ring-2 ring-[var(--sat-primary)]/20 bg-[var(--sat-surface-muted)]">
+                    <input
+                      type={showOwnerPw ? 'text' : 'password'}
+                      dir="ltr"
+                      readOnly
+                      inputMode="none"
+                      value={ownerPassword}
+                      placeholder="أدخل باسورد المالك"
+                      autoComplete="off"
+                      className="w-full min-h-[48px] px-4 rounded-xl bg-transparent text-center font-mono-data text-xl font-bold tracking-[0.28em] text-[var(--sat-text)] placeholder:text-xs placeholder:font-sans placeholder:tracking-normal placeholder:text-[var(--sat-text-muted)] focus:outline-none select-none"
+                    />
                   </div>
 
                   {/* Built-in Numeric Keypad (prevents Android soft keyboard popup) */}
@@ -854,12 +799,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
                   <button
                     type="submit"
-                    disabled={
-                      ownerLoading ||
-                      bioLoading ||
-                      !ownerPassword.trim() ||
-                      (ownerStatus === 'unset' && !ownerConfirmPassword.trim())
-                    }
+                    disabled={ownerLoading || bioLoading || !ownerPassword.trim()}
                     className="w-full min-h-[50px] rounded-xl sat-btn-primary text-[15px] font-bold flex items-center justify-center gap-2 transition disabled:opacity-55 active:scale-[0.99] cursor-pointer"
                   >
                     {ownerLoading ? (
@@ -867,7 +807,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     ) : (
                       <ShieldCheck className="w-4 h-4" />
                     )}
-                    <span>{ownerStatus === 'unset' ? 'حفظ والدخول' : 'دخول المالك'}</span>
+                    <span>دخول المالك</span>
                   </button>
                 </>
               )}

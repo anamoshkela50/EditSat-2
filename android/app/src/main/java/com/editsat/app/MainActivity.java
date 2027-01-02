@@ -8,6 +8,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(NativeBiometricPlugin.class);
         registerPlugin(ExternalLinkPlugin.class);
+        registerPlugin(InAppUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

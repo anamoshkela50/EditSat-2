@@ -1,3 +1,4 @@
+import { RefreshCw } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { APP_VERSION } from '../lib/appVersion';
 import {
@@ -47,6 +48,14 @@ export const ContactFooter: React.FC<ContactFooterProps> = ({
     return subscribeAppUpdateStatus(setUpdateStatus);
   }, []);
 
+  const handleUpdateClick = () => {
+    if (updateStatus.hasUpdate) {
+      requestOpenUpdateModal();
+      return;
+    }
+    requestCheckForUpdates();
+  };
+
   return (
     <div className={compact ? 'pt-3 text-center' : 'mt-8 pt-6 pb-4 border-t border-[var(--sat-border)] text-center'}>
       {hasLinks && (
@@ -91,43 +100,57 @@ export const ContactFooter: React.FC<ContactFooterProps> = ({
         </div>
       )}
       {developerName && (
-        <p className="text-xs text-[var(--sat-text-muted)]">
-          تطوير: <span className="font-semibold text-[var(--sat-text)]">{developerName}</span>
+        <p dir="ltr" className="text-[13px] font-extrabold text-[#1E2B7B] dark:text-[#93B8FF] tracking-tight">
+          Developed by {developerName}
         </p>
       )}
-      <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[11px] font-semibold text-[var(--sat-text-muted)]">
-        <span dir="ltr" className="font-mono-data">
+      <div className="mt-2.5 flex items-center justify-center gap-2">
+        <span
+          dir="ltr"
+          className="inline-flex items-center justify-center min-h-[34px] px-3.5 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface)] text-[12px] font-mono-data font-bold text-[#334155] dark:text-slate-200 shadow-[0_1px_2px_rgba(15,29,50,0.04)]"
+        >
           v{APP_VERSION}
         </span>
-        <span aria-hidden="true">•</span>
-        {updateStatus.hasUpdate ? (
-          <button
-            type="button"
-            onClick={requestOpenUpdateModal}
-            className="font-extrabold text-[var(--sat-primary)] hover:underline cursor-pointer"
-          >
-            {updateStatus.kind === 'release' && updateStatus.latestVersion ? (
-              <>
-                يتوفر تحديث{' '}
-                <span dir="ltr" className="font-mono-data">
-                  v{updateStatus.latestVersion}
-                </span>
-              </>
-            ) : (
-              'يتوفر تحديث جديد'
-            )}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={requestCheckForUpdates}
-            disabled={updateStatus.checking}
-            className="hover:text-[var(--sat-primary)] transition cursor-pointer disabled:opacity-60"
-          >
-            {updateStatus.checking ? 'جارٍ الفحص...' : 'لا يوجد تحديث'}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={handleUpdateClick}
+          disabled={updateStatus.checking}
+          aria-label="البحث عن تحديث"
+          className={`relative inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3.5 rounded-xl border text-[12px] font-extrabold shadow-[0_1px_2px_rgba(15,29,50,0.04)] transition active:scale-[0.97] disabled:opacity-70 cursor-pointer ${
+            updateStatus.hasUpdate
+              ? 'border-[#1E2B7B] bg-[#1E2B7B] text-white hover:brightness-110'
+              : 'border-[var(--sat-border)] bg-[var(--sat-surface)] text-[#1E2B7B] dark:text-[#93B8FF] hover:border-[#1E2B7B]/50'
+          }`}
+        >
+          <RefreshCw
+            className={`w-3.5 h-3.5 shrink-0 ${updateStatus.checking ? 'animate-spin' : ''}`}
+            strokeWidth={2.3}
+          />
+          <span>
+            {updateStatus.checking
+              ? 'جارٍ الفحص'
+              : updateStatus.hasUpdate && updateStatus.latestVersion
+              ? `تحديث v${updateStatus.latestVersion}`
+              : 'تحديث'}
+          </span>
+          {updateStatus.hasUpdate && (
+            <span
+              aria-hidden="true"
+              className="absolute -top-1 -left-1 w-2.5 h-2.5 rounded-full bg-amber-400 border-2 border-[var(--sat-surface)]"
+            />
+          )}
+        </button>
       </div>
+      {!updateStatus.hasUpdate && !updateStatus.checking && updateStatus.lastCheckResult === 'up_to_date' && (
+        <p className="mt-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+          أنت على أحدث إصدار
+        </p>
+      )}
+      {!updateStatus.hasUpdate && !updateStatus.checking && updateStatus.lastCheckResult === 'error' && (
+        <p className="mt-1.5 text-[11px] font-bold sat-text-danger">
+          تعذّر الفحص الآن، تحقق من الإنترنت
+        </p>
+      )}
     </div>
   );
 };

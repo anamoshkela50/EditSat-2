@@ -5,6 +5,7 @@ export interface AppUpdateStatusSnapshot {
   downloadUrl: string;
   kind: 'none' | 'release' | 'web';
   checking?: boolean;
+  lastCheckResult?: 'idle' | 'up_to_date' | 'error';
 }
 
 const DEFAULT_SNAPSHOT: AppUpdateStatusSnapshot = {
@@ -14,6 +15,7 @@ const DEFAULT_SNAPSHOT: AppUpdateStatusSnapshot = {
   downloadUrl: '',
   kind: 'none',
   checking: false,
+  lastCheckResult: 'idle',
 };
 
 let currentStatus: AppUpdateStatusSnapshot = DEFAULT_SNAPSHOT;
@@ -27,17 +29,19 @@ export function getAppUpdateStatus(): AppUpdateStatusSnapshot {
 
 export function setAppUpdateStatus(next: AppUpdateStatusSnapshot): void {
   const checking = Boolean(next.checking);
+  const lastCheckResult = next.lastCheckResult ?? 'idle';
   if (
     currentStatus.hasUpdate === next.hasUpdate &&
     currentStatus.latestVersion === next.latestVersion &&
     currentStatus.required === next.required &&
     currentStatus.downloadUrl === next.downloadUrl &&
     currentStatus.kind === next.kind &&
-    Boolean(currentStatus.checking) === checking
+    Boolean(currentStatus.checking) === checking &&
+    (currentStatus.lastCheckResult ?? 'idle') === lastCheckResult
   ) {
     return;
   }
-  currentStatus = { ...next, checking };
+  currentStatus = { ...next, checking, lastCheckResult };
   for (const listener of statusListeners) {
     try {
       listener(currentStatus);

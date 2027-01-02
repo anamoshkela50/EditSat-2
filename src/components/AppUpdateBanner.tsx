@@ -5,11 +5,31 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { registerSW } from 'virtual:pwa-register';
 import { isNativeCapacitorRuntime } from '../lib/apiBridge';
 
+import type { PluginListenerHandle } from '@capacitor/core';
+
 interface ExternalLinkPluginInterface {
   openUrl(options: { url: string }): Promise<{ opened: boolean }>;
 }
 
+interface InAppUpdaterProgressEvent {
+  status: 'downloading' | 'installing' | 'permission_required' | 'error';
+  percent: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  message?: string;
+}
+
+interface InAppUpdaterPluginInterface {
+  downloadAndInstall(options: { url: string }): Promise<{ started: boolean; alreadyDownloading?: boolean }>;
+  installPendingUpdate(options?: { force?: boolean }): Promise<{ ready: boolean; launched: boolean; pendingPermission: boolean }>;
+  addListener(
+    eventName: 'progress',
+    listenerFunc: (event: InAppUpdaterProgressEvent) => void
+  ): Promise<PluginListenerHandle>;
+}
+
 const ExternalLinkPlugin = registerPlugin<ExternalLinkPluginInterface>('ExternalLink');
+const InAppUpdater = registerPlugin<InAppUpdaterPluginInterface>('InAppUpdater');
 import { isStandaloneApkMode } from '../lib/localApkAuth';
 import {
   APP_BUILD_NUMBER,
@@ -297,6 +317,13 @@ export const AppUpdateBanner: React.FC = () => {
   const [firestoreNotice, setFirestoreNotice] = useState<AppUpdateNotice | null>(null);
   const [dismissedKey, setDismissedKey] = useState<string>('');
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [lastCheckResult, setLastCheckResult] = useState<'idle' | 'up_to_date' | 'error'>('idle');
+  const [nativeDlState, setNativeDlState] = useState<{
+    status: 'idle' | 'downloading' | 'installing' | 'permission_required' | 'error';
+    percent: number;
+    message: string;
+  }>({ status: 'idle', percent: 0, message: '' });
+  const checkFeedbackTimerRef = useRef<number | null>(null);
 
   // 2) Web PWA Service Worker / Bundle Refresh Banner
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
@@ -326,6 +353,11 @@ export const AppUpdateBanner: React.FC = () => {
   const checkAllUpdates = useCallback(async (isManual = false) => {
     if (isManual && isMountedRef.current) {
       setCheckingUpdates(true);
+      setLastCheckResult('idle');
+      if (checkFeedbackTimerRef.current) {
+        window.clearTimeout(checkFeedbackTimerRef.current);
+        checkFeedbackTimerRef.current = null;
+      }
     }
     try {
       const [ghNotice, srvNotice] = await Promise.all([
@@ -348,6 +380,21 @@ export const AppUpdateBanner: React.FC = () => {
             triggerPwaBanner(remoteBuild);
           }
         }
+      }
+
+      if (isManual && isMountedRef.current) {
+        const result = !ghNotice && !srvNotice && isNative ? 'error' : 'up_to_date';
+        setLastCheckResult(result);
+        checkFeedbackTimerRef.current = window.setTimeout(() => {
+          if (isMountedRef.current) setLastCheckResult('idle');
+        }, 3500);
+      }
+    } catch {
+      if (isManual && isMountedRef.current) {
+        setLastCheckResult('error');
+        checkFeedbackTimerRef.current = window.setTimeout(() => {
+          if (isMountedRef.current) setLastCheckResult('idle');
+        }, 3500);
       }
     } finally {
       if (isManual && isMountedRef.current) {
@@ -469,11 +516,48 @@ export const AppUpdateBanner: React.FC = () => {
       window.clearTimeout(startupTimer);
       window.clearInterval(interval);
       if (swInterval !== undefined) window.clearInterval(swInterval);
+      if (checkFeedbackTimerRef.current) window.clearTimeout(checkFeedbackTimerRef.current);
       document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
       window.removeEventListener('online', handleVisibilityOrOnline);
       window.removeEventListener('focus', handleFocus);
     };
   }, [checkAllUpdates, isNative, triggerPwaBanner]);
+
+  // Listen to native in-app APK updater progress and resume pending install on foreground return
+  useEffect(() => {
+    if (!isNative) return;
+    let handle: PluginListenerHandle | null = null;
+    let cancelled = false;
+
+    InAppUpdater.addListener('progress', (ev) => {
+      if (cancelled || !isMountedRef.current) return;
+      setNativeDlState({
+        status: ev.status,
+        percent: Math.max(0, Math.min(100, Math.round(ev.percent || 0))),
+        message: ev.message || '',
+      });
+    })
+      .then((h) => {
+        if (cancelled) {
+          h.remove().catch(() => {});
+        } else {
+          handle = h;
+        }
+      })
+      .catch(() => {});
+
+    const onResumeCheckPending = () => {
+      if (document.visibilityState !== 'visible') return;
+      InAppUpdater.installPendingUpdate({ force: false }).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onResumeCheckPending);
+
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onResumeCheckPending);
+      if (handle) handle.remove().catch(() => {});
+    };
+  }, [isNative]);
 
   const activeReleaseNotice = useMemo<RemoteNoticeWithCode | null>(() => {
     const pickedA = pickNewerNotice(serverNotice, firestoreNotice);
@@ -508,6 +592,7 @@ export const AppUpdateBanner: React.FC = () => {
         downloadUrl: activeReleaseNotice.downloadUrl,
         kind: 'release',
         checking: checkingUpdates,
+        lastCheckResult: 'idle',
       });
       return;
     }
@@ -519,6 +604,7 @@ export const AppUpdateBanner: React.FC = () => {
         downloadUrl: '',
         kind: 'web',
         checking: checkingUpdates,
+        lastCheckResult: 'idle',
       });
       return;
     }
@@ -529,8 +615,9 @@ export const AppUpdateBanner: React.FC = () => {
       downloadUrl: '',
       kind: 'none',
       checking: checkingUpdates,
+      lastCheckResult,
     });
-  }, [activeReleaseNotice, pwaUpdateAvailable, isNative, checkingUpdates]);
+  }, [activeReleaseNotice, pwaUpdateAvailable, isNative, checkingUpdates, lastCheckResult]);
 
   // Allow reopening the update prompt or running an immediate check from the footer
   useEffect(() => {
@@ -569,7 +656,29 @@ export const AppUpdateBanner: React.FC = () => {
 
   const handleDismissOptional = () => {
     if (!activeReleaseNotice || activeReleaseNotice.required) return;
+    if (nativeDlState.status === 'downloading') return;
     setDismissedKey(getNoticeBuildKey(activeReleaseNotice));
+  };
+
+  const handleNativeInAppUpdate = async (url: string) => {
+    if (nativeDlState.status === 'downloading') return;
+    if (nativeDlState.status === 'permission_required') {
+      try {
+        const res = await InAppUpdater.installPendingUpdate({ force: true });
+        if (res?.launched) return;
+      } catch {
+        // Fall through to fresh download
+      }
+    }
+    setNativeDlState({ status: 'downloading', percent: 0, message: '' });
+    try {
+      await InAppUpdater.downloadAndInstall({ url });
+    } catch {
+      setNativeDlState({ status: 'idle', percent: 0, message: '' });
+      ExternalLinkPlugin.openUrl({ url }).catch(() => {
+        window.location.assign(url);
+      });
+    }
   };
 
   const handleApplyWebRefresh = async () => {
@@ -650,62 +759,100 @@ export const AppUpdateBanner: React.FC = () => {
             )}
           </div>
 
-          {/* Minimal Manual Action Buttons — zero explanation text */}
-          <div className="p-4 flex items-center gap-2.5">
-            {hasDownloadLink ? (
-              isNative ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    ExternalLinkPlugin.openUrl({ url: activeReleaseNotice.downloadUrl }).catch(
-                      () => {
-                        window.location.assign(activeReleaseNotice.downloadUrl);
-                      }
-                    );
-                  }}
-                  className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] text-white cursor-pointer ${
-                    activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
-                  }`}
-                >
-                  <Download className="w-4 h-4 shrink-0" />
-                  <span>تحديث الآن</span>
-                </button>
-              ) : (
-                <a
-                  href={activeReleaseNotice.downloadUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] text-white ${
-                    activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
-                  }`}
-                >
-                  <Download className="w-4 h-4 shrink-0" />
-                  <span>تحديث الآن</span>
-                </a>
-              )
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleApplyWebRefresh()}
-                disabled={updating}
-                className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] disabled:opacity-70 cursor-pointer text-white ${
-                  activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
-                }`}
-              >
-                <RefreshCw className={`w-4 h-4 shrink-0 ${updating ? 'animate-spin' : ''}`} />
-                <span>{updating ? 'جارٍ التحديث...' : 'تحديث الآن'}</span>
-              </button>
+          {/* Minimal Manual Action Buttons & In-App Download Progress — zero explanation text */}
+          <div className="p-4 space-y-3">
+            {isNative && (nativeDlState.status === 'downloading' || nativeDlState.status === 'installing') && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200">
+                  <span>{nativeDlState.status === 'installing' ? 'جارٍ فتح المثبّت...' : 'جارٍ التحميل داخل التطبيق...'}</span>
+                  <span dir="ltr" className="font-mono-data">{nativeDlState.percent}%</span>
+                </div>
+                <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-150 ${
+                      activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
+                    }`}
+                    style={{ width: `${nativeDlState.percent}%` }}
+                  />
+                </div>
+              </div>
             )}
 
-            {!activeReleaseNotice.required && (
-              <button
-                type="button"
-                onClick={handleDismissOptional}
-                className="min-h-[48px] px-5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
-              >
-                لاحقاً
-              </button>
+            {isNative && nativeDlState.status === 'error' && nativeDlState.message && (
+              <p className="text-xs font-bold text-center text-red-600 dark:text-red-400">
+                {nativeDlState.message}
+              </p>
             )}
+
+            {isNative && nativeDlState.status === 'permission_required' && (
+              <p className="text-xs font-bold text-center text-amber-700 dark:text-amber-400">
+                اسمح بتثبيت التطبيق ثم اضغط تثبيت الآن
+              </p>
+            )}
+
+            <div className="flex items-center gap-2.5">
+              {hasDownloadLink ? (
+                isNative ? (
+                  <button
+                    type="button"
+                    disabled={nativeDlState.status === 'downloading'}
+                    onClick={() => void handleNativeInAppUpdate(activeReleaseNotice.downloadUrl)}
+                    className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] disabled:opacity-80 text-white cursor-pointer ${
+                      activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
+                    }`}
+                  >
+                    {nativeDlState.status === 'downloading' ? (
+                      <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
+                    ) : (
+                      <Download className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {nativeDlState.status === 'downloading'
+                        ? `جارٍ التحميل ${nativeDlState.percent}%`
+                        : nativeDlState.status === 'permission_required'
+                        ? 'تثبيت الآن'
+                        : nativeDlState.status === 'error'
+                        ? 'إعادة المحاولة'
+                        : 'تحديث الآن'}
+                    </span>
+                  </button>
+                ) : (
+                  <a
+                    href={activeReleaseNotice.downloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] text-white ${
+                      activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
+                    }`}
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>تحديث الآن</span>
+                  </a>
+                )
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleApplyWebRefresh()}
+                  disabled={updating}
+                  className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] disabled:opacity-70 cursor-pointer text-white ${
+                    activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
+                  }`}
+                >
+                  <RefreshCw className={`w-4 h-4 shrink-0 ${updating ? 'animate-spin' : ''}`} />
+                  <span>{updating ? 'جارٍ التحديث...' : 'تحديث الآن'}</span>
+                </button>
+              )}
+
+              {!activeReleaseNotice.required && nativeDlState.status !== 'downloading' && (
+                <button
+                  type="button"
+                  onClick={handleDismissOptional}
+                  className="min-h-[48px] px-5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
+                >
+                  لاحقاً
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
