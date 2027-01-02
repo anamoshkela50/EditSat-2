@@ -1,8 +1,15 @@
+import { registerPlugin } from '@capacitor/core';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { CheckCircle2, Download, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
 import { isNativeCapacitorRuntime } from '../lib/apiBridge';
+
+interface ExternalLinkPluginInterface {
+  openUrl(options: { url: string }): Promise<{ opened: boolean }>;
+}
+
+const ExternalLinkPlugin = registerPlugin<ExternalLinkPluginInterface>('ExternalLink');
 import { isStandaloneApkMode } from '../lib/localApkAuth';
 import {
   APP_VERSION,
@@ -554,17 +561,36 @@ export const AppUpdateBanner: React.FC = () => {
           {/* Minimal Manual Action Buttons — zero explanation text */}
           <div className="p-4 flex items-center gap-2.5">
             {hasDownloadLink ? (
-              <a
-                href={activeReleaseNotice.downloadUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] text-white ${
-                  activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
-                }`}
-              >
-                <Download className="w-4 h-4 shrink-0" />
-                <span>تحديث الآن</span>
-              </a>
+              isNative ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    ExternalLinkPlugin.openUrl({ url: activeReleaseNotice.downloadUrl }).catch(
+                      () => {
+                        window.location.assign(activeReleaseNotice.downloadUrl);
+                      }
+                    );
+                  }}
+                  className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] text-white cursor-pointer ${
+                    activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
+                  }`}
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>تحديث الآن</span>
+                </button>
+              ) : (
+                <a
+                  href={activeReleaseNotice.downloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] text-white ${
+                    activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
+                  }`}
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>تحديث الآن</span>
+                </a>
+              )
             ) : (
               <button
                 type="button"

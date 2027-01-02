@@ -113,19 +113,11 @@ jobs:
           cp "$APK_SRC" APK_DOWNLOAD/app-debug.apk
           APP_VER=$(grep -oE "APP_VERSION\s*=\s*'[^']+'" src/lib/appVersion.ts | head -n1 | sed -E "s/.*'([^']+)'.*/\1/")
           APP_VC=$(grep -oE "versionCode\s+[0-9]+" android/app/build.gradle | head -n1 | awk '{print $2}')
-          if [ -z "$APP_VER" ]; then APP_VER="1.0.2"; fi
-          if [ -z "$APP_VC" ]; then APP_VC="1"; fi
+          if [ -z "$APP_VER" ]; then APP_VER="1.0.3"; fi
+          if [ -z "$APP_VC" ]; then APP_VC="4"; fi
           PUB_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           RELEASE_DL="https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/app-debug.apk"
-          cat > APK_DOWNLOAD/update.json <<EOF
-{
-  "version": "${APP_VER}",
-  "versionCode": ${APP_VC},
-  "buildId": "${GITHUB_RUN_NUMBER}",
-  "downloadUrl": "${RELEASE_DL}",
-  "publishedAt": "${PUB_AT}"
-}
-EOF
+          APP_VER="$APP_VER" APP_VC="$APP_VC" BUILD_ID="$GITHUB_RUN_NUMBER" RELEASE_DL="$RELEASE_DL" PUB_AT="$PUB_AT" python3 -c "import json, os; data = {'version': os.environ['APP_VER'], 'versionCode': int(os.environ['APP_VC']), 'buildId': os.environ['BUILD_ID'], 'downloadUrl': os.environ['RELEASE_DL'], 'publishedAt': os.environ['PUB_AT']}; open('APK_DOWNLOAD/update.json', 'w', encoding='utf-8').write(json.dumps(data, indent=2) + '\n')"
           echo "APP_VER=${APP_VER}" >> "$GITHUB_ENV"
           echo "Generated APK_DOWNLOAD/update.json:"
           cat APK_DOWNLOAD/update.json
@@ -158,12 +150,24 @@ EOF
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json --clobber
-            gh release edit latest --title "EditSat v${APP_VER}" --notes "EditSat Android APK v${APP_VER}"
-          else
-            gh release create latest APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json \
-              --title "EditSat v${APP_VER}" \
-              --notes "EditSat Android APK v${APP_VER}" \
-              --latest
-          fi
+          for attempt in 1 2 3; do
+            if gh release view latest >/dev/null 2>&1; then
+              if gh release upload latest APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json --clobber && \
+                 gh release edit latest --title "EditSat v${APP_VER}" --notes "EditSat Android APK v${APP_VER}"; then
+                echo "Release updated successfully."
+                exit 0
+              fi
+            else
+              if gh release create latest APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json \
+                --title "EditSat v${APP_VER}" \
+                --notes "EditSat Android APK v${APP_VER}" \
+                --latest; then
+                echo "Release created successfully."
+                exit 0
+              fi
+            fi
+            echo "Release attempt ${attempt} failed — retrying in 5s..."
+            sleep 5
+          done
+          echo "ERROR: Failed to publish GitHub Release after 3 attempts."
+          exit 1
