@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.8';
+export const APP_VERSION = '1.0.9';
 
 const envVersionCode = Number.parseInt(
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_VERSION_CODE
@@ -8,7 +8,7 @@ const envVersionCode = Number.parseInt(
 );
 
 export const APP_VERSION_CODE =
-  Number.isFinite(envVersionCode) && envVersionCode > 0 ? envVersionCode : 9;
+  Number.isFinite(envVersionCode) && envVersionCode > 0 ? envVersionCode : 10;
 
 const envBuildNumber =
   typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_BUILD_NUMBER

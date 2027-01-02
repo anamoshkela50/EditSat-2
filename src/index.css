@@ -47,13 +47,35 @@
   --sat-shadow-hover: 0 12px 30px rgba(0, 0, 0, 0.38);
 }
 
+html {
+  font-size: 17.5px;
+}
+
+@media (min-width: 768px) {
+  html {
+    font-size: 18px;
+  }
+}
+
 html,
 body {
   font-family: "Cairo", system-ui, -apple-system, sans-serif;
   background-color: var(--sat-canvas);
   color: var(--sat-text);
+  line-height: 1.55;
   overflow-x: hidden;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* Lift tiny hardcoded micro-labels so Arabic text stays crisp on phones */
+.text-\[9px\] {
+  font-size: 11px;
+}
+.text-\[10px\] {
+  font-size: 12px;
+}
+.text-\[11px\] {
+  font-size: 13px;
 }
 
 .font-mono-data {

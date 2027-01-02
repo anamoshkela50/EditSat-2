@@ -174,6 +174,7 @@ jobs:
             echo "ERROR: APK size ($APK_SIZE bytes) is not greater than 1 MB"
             exit 1
           fi
+          keytool -printcert -jarfile "$APK_SRC" | grep -E "Owner:|SHA256:|Serial number:" || true
           mkdir -p .build-outputs APK_DOWNLOAD
           cp "$APK_SRC" .build-outputs/app-debug.apk
           cp "$APK_SRC" APK_DOWNLOAD/app-debug.apk

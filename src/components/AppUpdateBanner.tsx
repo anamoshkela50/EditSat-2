@@ -55,7 +55,7 @@ const GITHUB_JSDELIVR_UPDATE_URL = `https://cdn.jsdelivr.net/gh/${GITHUB_REPO}@m
 const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const GITHUB_DEFAULT_APK_URL = `https://github.com/${GITHUB_REPO}/releases/download/latest/app-debug.apk`;
 
-const VERSION_CHECK_INTERVAL_MS = 90 * 1000; // Every 90 seconds
+const VERSION_CHECK_INTERVAL_MS = 60 * 1000; // Every 60 seconds
 const SW_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Every 5 minutes
 const FETCH_TIMEOUT_MS = 6500;
 const LS_LAST_SEEN_VERSION_KEY = 'editsat_last_seen_app_version_v1';
@@ -517,7 +517,7 @@ export const AppUpdateBanner: React.FC = () => {
     // Immediate startup check (works on APK launch & web open)
     const startupTimer = window.setTimeout(() => {
       void checkAllUpdates(false);
-    }, 400);
+    }, 100);
 
     const interval = window.setInterval(() => {
       void checkAllUpdates(false);
