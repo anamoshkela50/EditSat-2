@@ -1,10 +1,10 @@
 {
-  "version": "1.0.11",
-  "versionCode": 29,
-  "buildId": "29",
+  "version": "1.0.12",
+  "versionCode": 30,
+  "buildId": "30",
   "downloadUrl": "https://github.com/anamoshkela50/EditSat-2/releases/download/latest/app-debug.apk",
   "webBundleUrl": "https://raw.githubusercontent.com/anamoshkela50/EditSat-2/main/APK_DOWNLOAD/web-bundle.zip",
   "webBundleFallbackUrl": "https://github.com/anamoshkela50/EditSat-2/releases/download/latest/web-bundle.zip",
-  "webBundleSha256": "3477560c05223e80c69c92dcd6b61fc7433eb7ebb9009d0e5d5e96d13a466db3",
-  "publishedAt": "2027-01-02T12:58:49Z"
+  "webBundleSha256": "053c04f715acd4c04814f79da81db72f211ddbe0545b28dfa0de977285f47038",
+  "publishedAt": "2027-01-02T13:08:20Z"
 }
