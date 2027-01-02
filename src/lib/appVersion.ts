@@ -1,5 +1,5 @@
-export const APP_VERSION = '1.0.3';
-export const APP_VERSION_CODE = 4;
+export const APP_VERSION = '1.0.4';
+export const APP_VERSION_CODE = 5;
 
 /**
  * Strips leading "v"/"V" and whitespace from a version string.

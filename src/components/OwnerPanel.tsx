@@ -2254,7 +2254,7 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
                 onClick={() =>
                   setDraft({
                     ...draft,
-                    mobileNavOrder: [...(DEFAULT_APP_CONFIG.mobileNavOrder || ['satellites', 'editor', 'ai', 'devices'])],
+                    mobileNavOrder: [...(DEFAULT_APP_CONFIG.mobileNavOrder || ['editor', 'satellites', 'devices', 'ai'])],
                     navOrder: [...(DEFAULT_APP_CONFIG.navOrder || [])],
                   })
                 }

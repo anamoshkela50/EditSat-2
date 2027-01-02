@@ -24,8 +24,8 @@ export default defineConfig(() => {
           name: 'EditSat — محرر قنوات الريسيفر',
           short_name: 'EditSat',
           description: 'EditSat — محرر قنوات وأقمار الريسيفر الاحترافي والبحث عن السوفتات وشفرات BISS.',
-          theme_color: '#0B57D0',
-          background_color: '#F3F6FB',
+          theme_color: '#124EB8',
+          background_color: '#F2F5FA',
           display: 'standalone',
           orientation: 'any',
           prefer_related_applications: false,
@@ -162,6 +162,22 @@ export default defineConfig(() => {
     },
     build: {
       target: ['es2019', 'chrome70', 'safari13'],
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return;
+            if (id.includes('node_modules/firebase/')) return 'vendor-firebase';
+            if (id.includes('node_modules/lucide-react/')) return 'vendor-icons';
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+          },
+        },
+      },
     },
     server: {
       hmr: false as const,

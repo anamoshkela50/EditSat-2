@@ -55,26 +55,14 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AiSuiteView } from './components/AiSuiteView';
-import { ArabizeView } from './components/ArabizeView';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChannelCard, ChannelTableRow } from './components/ChannelCard';
-import { ChannelListsView } from './components/ChannelListsView';
 import { ChannelModal } from './components/ChannelModal';
-import { CodesEncryptionView } from './components/CodesEncryptionView';
 import { ContactFooter } from './components/ContactFooter';
-import { ConverterView } from './components/ConverterView';
-import { DevicesDbView } from './components/DevicesDbView';
-import { DuplicatesView } from './components/DuplicatesView';
-import { FirmwareView } from './components/FirmwareView';
 import { GuideModal } from './components/GuideModal';
-import { HistoryView } from './components/HistoryView';
 import { ImportView } from './components/ImportView';
 import { LoginScreen } from './components/LoginScreen';
-import { MergeFilesView } from './components/MergeFilesView';
-import { OwnerPanel } from './components/OwnerPanel';
 import { OfflineIndicator } from './components/PWAInstallButton';
-import { FloatingAiBubble } from './components/FloatingAiBubble';
 import {
   applyMasterReferenceOrder,
   clearMasterReference,
@@ -82,9 +70,26 @@ import {
   saveMasterReference,
   type MasterRefOrder,
 } from './lib/offlineCatalog';
-import { SatellitesEncyclopediaView } from './components/SatellitesEncyclopediaView';
-import { TransferSatelliteView } from './components/TransferSatelliteView';
-import { UnifiedSortView } from './components/UnifiedSortView';
+
+const AiSuiteView = lazy(() => import('./components/AiSuiteView').then((m) => ({ default: m.AiSuiteView })));
+const ArabizeView = lazy(() => import('./components/ArabizeView').then((m) => ({ default: m.ArabizeView })));
+const ChannelListsView = lazy(() => import('./components/ChannelListsView').then((m) => ({ default: m.ChannelListsView })));
+const CodesEncryptionView = lazy(() => import('./components/CodesEncryptionView').then((m) => ({ default: m.CodesEncryptionView })));
+const ConverterView = lazy(() => import('./components/ConverterView').then((m) => ({ default: m.ConverterView })));
+const DevicesDbView = lazy(() => import('./components/DevicesDbView').then((m) => ({ default: m.DevicesDbView })));
+const DuplicatesView = lazy(() => import('./components/DuplicatesView').then((m) => ({ default: m.DuplicatesView })));
+const FirmwareView = lazy(() => import('./components/FirmwareView').then((m) => ({ default: m.FirmwareView })));
+const FloatingAiBubble = lazy(() => import('./components/FloatingAiBubble').then((m) => ({ default: m.FloatingAiBubble })));
+const HistoryView = lazy(() => import('./components/HistoryView').then((m) => ({ default: m.HistoryView })));
+const MergeFilesView = lazy(() => import('./components/MergeFilesView').then((m) => ({ default: m.MergeFilesView })));
+const OwnerPanel = lazy(() => import('./components/OwnerPanel').then((m) => ({ default: m.OwnerPanel })));
+const SatellitesEncyclopediaView = lazy(() =>
+  import('./components/SatellitesEncyclopediaView').then((m) => ({ default: m.SatellitesEncyclopediaView }))
+);
+const TransferSatelliteView = lazy(() =>
+  import('./components/TransferSatelliteView').then((m) => ({ default: m.TransferSatelliteView }))
+);
+const UnifiedSortView = lazy(() => import('./components/UnifiedSortView').then((m) => ({ default: m.UnifiedSortView })));
 import { guessCategory, smartSortChannels } from './lib/arabizeDictionary';
 import { computeCountdown } from './lib/channelOps';
 import {
@@ -207,7 +212,7 @@ interface NavItemDef {
   id: AppTab;
   label: string;
   shortLabel: string;
-  icon: React.FC<{ className?: string }>;
+  icon: React.FC<{ className?: string; strokeWidth?: number }>;
   group: 'editor' | 'encyclopedia' | 'tools' | 'owner';
 }
 
@@ -1022,7 +1027,7 @@ export default function App() {
       enableArabize: next.enableArabize,
       enableExportAll: next.enableExportAll,
       navLabels: next.navLabels,
-      mobileNavOrder: next.mobileNavOrder && next.mobileNavOrder.length === 4 ? next.mobileNavOrder : ['satellites', 'editor', 'ai', 'devices'],
+      mobileNavOrder: next.mobileNavOrder && next.mobileNavOrder.length === 4 ? next.mobileNavOrder : ['editor', 'satellites', 'devices', 'ai'],
       navOrder: next.navOrder && next.navOrder.length > 0 ? next.navOrder.slice(0, 20) : DEFAULT_APP_CONFIG.navOrder,
       customLinks: next.customLinks.slice(0, 12),
       updatedAt: serverTimestamp(),
@@ -1661,7 +1666,7 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [activeTab, session, isOwnerPanelUnlocked, authReady, ownerCheckDone]);
+  }, [activeTab, session, isOwnerPanelUnlocked, config.showFirmwareTab, authReady, ownerCheckDone]);
 
   if ((!authReady || !ownerCheckDone) && (!session || session.mode === 'owner')) {
     return (
@@ -1724,7 +1729,7 @@ export default function App() {
   const mobilePrimaryIds: AppTab[] =
     config.mobileNavOrder && config.mobileNavOrder.length === 4
       ? config.mobileNavOrder
-      : ['satellites', 'editor', 'ai', 'devices'];
+      : ['editor', 'satellites', 'devices', 'ai'];
 
   return (
     <div dir="rtl" className="min-h-screen flex bg-[var(--sat-canvas)] text-[var(--sat-text)]">
@@ -1781,7 +1786,7 @@ export default function App() {
                       type="button"
                       onClick={() => setActiveTab(item.id)}
                       title={item.label}
-                      className={`w-full min-h-[42px] px-3 rounded-xl text-xs font-bold flex items-center gap-2.5 transition cursor-pointer whitespace-nowrap ${
+                      className={`w-full min-h-[42px] px-3 rounded-xl text-[13px] font-bold flex items-center gap-2.5 transition cursor-pointer whitespace-nowrap ${
                         sidebarCollapsed ? 'justify-center px-0' : ''
                       } ${
                         active
@@ -1789,7 +1794,7 @@ export default function App() {
                           : 'text-[var(--sat-text-muted)] hover:bg-[var(--sat-primary-soft)] hover:text-[var(--sat-primary)]'
                       }`}
                     >
-                      <Icon className="w-4 h-4 shrink-0" />
+                      <Icon className="w-[18px] h-[18px] shrink-0" strokeWidth={active ? 2.25 : 1.9} />
                       {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                     </button>
                   );
@@ -2459,6 +2464,14 @@ export default function App() {
             </div>
           )}
 
+          <Suspense
+            fallback={
+              <div className="min-h-[260px] flex flex-col items-center justify-center gap-3 text-xs font-bold text-[var(--sat-text-muted)]">
+                <Loader2 className="w-7 h-7 animate-spin sat-text-primary" />
+                <span>جاري التحميل...</span>
+              </div>
+            }
+          >
           {/* ARABIZE TAB */}
           {activeTab === 'arabize' && (
             <ArabizeView
@@ -2692,6 +2705,7 @@ export default function App() {
               onToast={showToast}
             />
           )}
+          </Suspense>
 
           {/* Contact Footer */}
           <ContactFooter
@@ -2750,7 +2764,7 @@ export default function App() {
                 active ? 'sat-text-primary bg-[var(--sat-primary-soft)]' : 'text-[var(--sat-text-muted)]'
               }`}
             >
-              <Icon className="w-[22px] h-[22px]" />
+              <Icon className="w-[21px] h-[21px] shrink-0" strokeWidth={active ? 2.25 : 1.85} />
               <span className="whitespace-nowrap">{item.shortLabel}</span>
             </button>
           );
@@ -2764,7 +2778,7 @@ export default function App() {
               : 'text-[var(--sat-text-muted)]'
           }`}
         >
-          <Menu className="w-[22px] h-[22px]" />
+          <Menu className="w-[21px] h-[21px] shrink-0" strokeWidth={showMoreDrawer || !mobilePrimaryIds.includes(activeTab) ? 2.25 : 1.85} />
           <span className="whitespace-nowrap">المزيد</span>
         </button>
       </nav>
@@ -2790,27 +2804,48 @@ export default function App() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
+            <div className="space-y-4">
+              {navGroups.map((grp) => {
+                const groupItems = navItems.filter((i) => i.group === grp.id);
+                if (groupItems.length === 0) return null;
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      setShowMoreDrawer(false);
-                    }}
-                    className={`min-h-[72px] p-2 rounded-2xl border flex flex-col items-center justify-center gap-1.5 text-[11px] font-bold text-center cursor-pointer ${
-                      active
-                        ? 'border-[var(--sat-primary)] bg-[var(--sat-primary-soft)] sat-text-primary'
-                        : 'border-[var(--sat-border)] bg-[var(--sat-surface-muted)]/60 text-[var(--sat-text)]'
-                    }`}
-                  >
-                    <Icon className="w-5 h-5 shrink-0" />
-                    <span className="leading-tight line-clamp-2">{item.label}</span>
-                  </button>
+                  <div key={grp.id} className="space-y-2">
+                    <div className="text-[11px] font-extrabold text-[var(--sat-text-muted)] px-1">
+                      {grp.title}
+                    </div>
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {groupItems.map((item) => {
+                        const Icon = item.icon;
+                        const active = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setActiveTab(item.id);
+                              setShowMoreDrawer(false);
+                            }}
+                            className={`min-h-[78px] p-2.5 rounded-2xl border flex flex-col items-center justify-center gap-2 text-[11px] font-bold text-center transition active:scale-[0.97] cursor-pointer ${
+                              active
+                                ? 'border-[var(--sat-primary)] bg-[var(--sat-primary-soft)] sat-text-primary shadow-sm'
+                                : 'border-[var(--sat-border)] bg-[var(--sat-surface-muted)]/60 text-[var(--sat-text)] hover:border-[var(--sat-primary)]/40'
+                            }`}
+                          >
+                            <span
+                              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                active
+                                  ? 'bg-[var(--sat-primary)] text-white'
+                                  : 'bg-[var(--sat-surface)] border border-[var(--sat-border)] sat-text-primary'
+                              }`}
+                            >
+                              <Icon className="w-[18px] h-[18px]" strokeWidth={2} />
+                            </span>
+                            <span className="leading-tight line-clamp-2">{item.shortLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -3080,13 +3115,15 @@ export default function App() {
       )}
 
       {Boolean(config.showAiChatBubble) && (
-        <FloatingAiBubble
-          activeDataset={dataset}
-          activeSatellites={satellites}
-          activeChannels={channels}
-          notify={showToast}
-          hidden={activeTab === 'ai'}
-        />
+        <Suspense fallback={null}>
+          <FloatingAiBubble
+            activeDataset={dataset}
+            activeSatellites={satellites}
+            activeChannels={channels}
+            notify={showToast}
+            hidden={activeTab === 'ai'}
+          />
+        </Suspense>
       )}
 
       <OfflineIndicator />

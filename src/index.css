@@ -2,49 +2,49 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --sat-primary: #0B57D0;
+  --sat-primary: #124EB8;
   --sat-primary-soft: color-mix(in srgb, var(--sat-primary) 10%, #FFFFFF);
-  --sat-accent: #D9820B;
+  --sat-accent: #C97808;
   --sat-accent-soft: color-mix(in srgb, var(--sat-accent) 12%, #FFFFFF);
-  --sat-danger: #C93B47;
+  --sat-danger: #C5303F;
   --sat-danger-soft: color-mix(in srgb, var(--sat-danger) 10%, #FFFFFF);
-  --sat-success: #16795A;
+  --sat-success: #0F7A5A;
   --sat-success-soft: color-mix(in srgb, var(--sat-success) 11%, #FFFFFF);
-  --sat-canvas: #F3F6FB;
+  --sat-canvas: #F2F5FA;
   --sat-surface: #FFFFFF;
-  --sat-surface-muted: #ECF1F8;
-  --sat-border: #DDE5F0;
-  --sat-text: #132033;
-  --sat-text-muted: #56677F;
+  --sat-surface-muted: #EAF0F7;
+  --sat-border: #D8E2EE;
+  --sat-text: #0F1D32;
+  --sat-text-muted: #4E6078;
   --sat-ink: var(--sat-text);
   --sat-ink-muted: var(--sat-text-muted);
   --sat-line: var(--sat-border);
   --sat-surface-2: var(--sat-surface-muted);
-  --sat-shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 4px 16px rgba(11, 87, 208, 0.04);
-  --sat-shadow-hover: 0 8px 24px rgba(11, 87, 208, 0.1);
+  --sat-shadow: 0 1px 2px rgba(15, 29, 50, 0.04), 0 6px 18px rgba(18, 78, 184, 0.045);
+  --sat-shadow-hover: 0 8px 24px rgba(18, 78, 184, 0.11);
 }
 
 .dark {
-  --sat-primary: #60A5FA;
+  --sat-primary: #5EA2FF;
   --sat-primary-soft: color-mix(in srgb, var(--sat-primary) 18%, transparent);
   --sat-accent: #F5B841;
   --sat-accent-soft: color-mix(in srgb, var(--sat-accent) 16%, transparent);
-  --sat-danger: #F07178;
+  --sat-danger: #F2747B;
   --sat-danger-soft: color-mix(in srgb, var(--sat-danger) 16%, transparent);
   --sat-success: #34D399;
   --sat-success-soft: color-mix(in srgb, var(--sat-success) 16%, transparent);
-  --sat-canvas: #0B1220;
-  --sat-surface: #131D30;
-  --sat-surface-muted: #1A263C;
-  --sat-border: #26354F;
-  --sat-text: #F0F4FA;
-  --sat-text-muted: #98A9C2;
+  --sat-canvas: #09101E;
+  --sat-surface: #111B2E;
+  --sat-surface-muted: #18243A;
+  --sat-border: #24334D;
+  --sat-text: #EEF3FB;
+  --sat-text-muted: #9AABC4;
   --sat-ink: var(--sat-text);
   --sat-ink-muted: var(--sat-text-muted);
   --sat-line: var(--sat-border);
   --sat-surface-2: var(--sat-surface-muted);
-  --sat-shadow: 0 2px 6px rgba(0, 0, 0, 0.28), 0 8px 22px rgba(0, 0, 0, 0.2);
-  --sat-shadow-hover: 0 10px 28px rgba(0, 0, 0, 0.36);
+  --sat-shadow: 0 2px 6px rgba(0, 0, 0, 0.3), 0 10px 24px rgba(0, 0, 0, 0.22);
+  --sat-shadow-hover: 0 12px 30px rgba(0, 0, 0, 0.38);
 }
 
 html,
@@ -54,7 +54,6 @@ body {
   color: var(--sat-text);
   overflow-x: hidden;
   -webkit-tap-highlight-color: transparent;
-  scroll-behavior: smooth;
 }
 
 .font-mono-data {
@@ -138,6 +137,24 @@ body {
 
 .sat-btn-soft-accent:hover:not(:disabled) {
   filter: brightness(0.96);
+}
+
+.sat-keypad-btn {
+  background-color: var(--sat-surface-muted);
+  border: 1px solid var(--sat-border);
+  box-shadow: 0 1px 2px rgba(15, 29, 50, 0.05);
+  transition: transform 90ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.sat-keypad-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--sat-primary) 42%, var(--sat-border));
+  background-color: color-mix(in srgb, var(--sat-primary) 6%, var(--sat-surface-muted));
+}
+
+.sat-keypad-btn:active:not(:disabled) {
+  transform: scale(0.94);
+  background-color: var(--sat-primary-soft);
+  border-color: var(--sat-primary);
 }
 
 @keyframes satFadeIn {
