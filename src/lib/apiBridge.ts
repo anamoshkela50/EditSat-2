@@ -1,5 +1,3 @@
-const LS_CUSTOM_API_BASE_URL = 'editsat_live_api_url_v1';
-
 type CapacitorGlobal = {
   isNativePlatform?: () => boolean;
 };
@@ -29,43 +27,11 @@ export function validateLiveServerUrl(raw: string): string {
 }
 
 export function getNativeApiBaseUrl(): string {
-  // 1) Prefer build-time VITE_API_BASE_URL from GitHub Actions / environment
   const configured =
     typeof import.meta.env.VITE_API_BASE_URL === 'string'
       ? import.meta.env.VITE_API_BASE_URL.trim()
       : '';
-  const validEnv = validateLiveServerUrl(configured);
-  if (validEnv) return validEnv;
-
-  // 2) Fallback to owner-saved published HTTPS server URL (avoids rebuilding APK just to change URL)
-  try {
-    const saved = localStorage.getItem(LS_CUSTOM_API_BASE_URL) || '';
-    const validSaved = validateLiveServerUrl(saved);
-    if (validSaved) return validSaved;
-  } catch {
-    // ignore storage errors
-  }
-
-  return '';
-}
-
-export function saveNativeApiBaseUrl(rawUrl: string): boolean {
-  const valid = validateLiveServerUrl(rawUrl);
-  if (!valid) return false;
-  try {
-    localStorage.setItem(LS_CUSTOM_API_BASE_URL, valid);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function clearNativeApiBaseUrl(): void {
-  try {
-    localStorage.removeItem(LS_CUSTOM_API_BASE_URL);
-  } catch {
-    // ignore
-  }
+  return validateLiveServerUrl(configured);
 }
 
 export function isNativeApiConfigured(): boolean {
@@ -78,8 +44,8 @@ let bridgeInstalled = false;
 /**
  * Inside the packaged Capacitor Android APK, the WebView serves static files from
  * https://localhost (with no local Express server). This bridge dynamically
- * forwards relative /api/* requests to the published HTTPS backend configured via
- * VITE_API_BASE_URL or saved once by the owner inside the app.
+ * forwards relative /api/* requests to the single backend configured via
+ * VITE_API_BASE_URL when built for server-connected mode.
  */
 export function installNativeApiBridge(): void {
   if (bridgeInstalled || typeof window === 'undefined' || typeof window.fetch !== 'function') {
@@ -117,8 +83,7 @@ export function installNativeApiBridge(): void {
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              error:
-                'هذه الميزة السحابية تتطلب ربط التطبيق برابط خادم عام (HTTPS) من خيار «ربط خادم (اختياري)» في دخول المالك.',
+              error: 'هذه الميزة غير متاحة حالياً في هذا الإصدار.',
               code: 'API_BASE_URL_MISSING',
             }),
             {

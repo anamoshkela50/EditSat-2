@@ -162,7 +162,7 @@ export const OwnerUpdatesPanel: React.FC<OwnerUpdatesPanelProps> = ({
         lastError = 'تعذّر الوصول إلى الخادم حالياً.';
       }
     } else {
-      lastError = 'إرسال إشعارات التحديث لجميع الهواتف يتطلب ربط التطبيق بخادم.';
+      lastError = 'تعذّر إرسال إشعار التحديث من هذه النسخة حالياً.';
     }
 
     // 2) Save to Firestore appUpdates/latest (instant real-time push to all installed APKs & web users)

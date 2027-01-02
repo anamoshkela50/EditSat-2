@@ -1,4 +1,5 @@
 import React from 'react';
+import { APP_VERSION } from '../lib/appVersion';
 import { normalizeTelegramUrl, normalizeWhatsAppUrl } from '../lib/utils';
 
 interface ContactFooterProps {
@@ -80,6 +81,9 @@ export const ContactFooter: React.FC<ContactFooterProps> = ({
           تطوير: <span className="font-semibold text-[var(--sat-text)]">{developerName}</span>
         </p>
       )}
+      <p dir="ltr" className="mt-1.5 font-mono-data text-[11px] font-semibold text-[var(--sat-text-muted)]">
+        الإصدار v{APP_VERSION}
+      </p>
     </div>
   );
 };

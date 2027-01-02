@@ -19,6 +19,7 @@ const VERSION_CHECK_INTERVAL_MS = 2 * 60 * 1000; // Every 2 minutes
 const SW_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Every 5 minutes
 const LS_DISMISSED_UPDATE_KEY = 'editsat_dismissed_update_version_v1';
 const LS_LAST_SEEN_VERSION_KEY = 'editsat_last_seen_app_version_v1';
+const LS_LAST_SEEN_BUILD_ID_KEY = 'editsat_last_seen_build_id_v1';
 
 interface VersionPayload {
   version?: string;
@@ -52,6 +53,22 @@ function readLastSeenVersion(): string {
 function saveLastSeenVersion(version: string): void {
   try {
     localStorage.setItem(LS_LAST_SEEN_VERSION_KEY, normalizeVersion(version));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readLastSeenBuildId(): string {
+  try {
+    return localStorage.getItem(LS_LAST_SEEN_BUILD_ID_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveLastSeenBuildId(buildId: string): void {
+  try {
+    localStorage.setItem(LS_LAST_SEEN_BUILD_ID_KEY, buildId.trim());
   } catch {
     // ignore storage errors
   }
@@ -215,12 +232,24 @@ export const AppUpdateBanner: React.FC = () => {
     };
   }, []);
 
-  // Show a one-time confirmation message when the user opens a newly updated version
+  // Show a one-time confirmation message when the user opens a newly updated version or APK build
   useEffect(() => {
-    const prev = readLastSeenVersion();
-    const shouldNotify = Boolean(prev && compareVersions(APP_VERSION, prev) > 0);
+    const prevVersion = readLastSeenVersion();
+    const prevBuildId = readLastSeenBuildId();
+    const currentBuildId =
+      import.meta.env.PROD && typeof __APP_BUILD_ID__ === 'string' && __APP_BUILD_ID__.trim()
+        ? __APP_BUILD_ID__.trim()
+        : '';
+
+    const versionIncreased = Boolean(prevVersion && compareVersions(APP_VERSION, prevVersion) > 0);
+    const buildChanged = Boolean(prevBuildId && currentBuildId && currentBuildId !== prevBuildId);
+
     saveLastSeenVersion(APP_VERSION);
-    if (!shouldNotify) return;
+    if (currentBuildId) {
+      saveLastSeenBuildId(currentBuildId);
+    }
+
+    if (!versionIncreased && !buildChanged) return;
     setShowJustUpdated(true);
     const hideTimer = window.setTimeout(() => {
       setShowJustUpdated(false);

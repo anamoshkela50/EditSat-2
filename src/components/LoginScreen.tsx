@@ -14,7 +14,6 @@ import {
 import {
   isNativeApiConfigured,
   isNativeCapacitorRuntime,
-  saveNativeApiBaseUrl,
 } from '../lib/apiBridge';
 import {
   hasLocalOwnerPassword,
@@ -27,7 +26,6 @@ import {
   verifyLocalCode,
   verifyLocalOwnerPassword,
 } from '../lib/localApkAuth';
-import { APP_VERSION } from '../lib/appVersion';
 import { db } from '../lib/firebase';
 import { maskAccessCode, normalizeAccessCode, sha256Hex } from '../lib/utils';
 import type { AppConfig, AuthSession } from '../types';
@@ -82,10 +80,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [ownerPasskeyRegistered, setOwnerPasskeyRegistered] = useState(() =>
     isStandaloneApkMode() ? isLocalOwnerBiometricEnabled() : false
   );
-  const [apiReady, setApiReady] = useState(() => isNativeApiConfigured());
-  const [serverUrlDraft, setServerUrlDraft] = useState('');
-  const [serverUrlSaving, setServerUrlSaving] = useState(false);
-  const [showServerUrlBox, setShowServerUrlBox] = useState(false);
+  const apiReady = isNativeApiConfigured();
   const isNativeApk = isNativeCapacitorRuntime();
   const standaloneApk = isNativeApk && !apiReady;
 
@@ -468,33 +463,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   };
 
-  const handleSaveServerUrl = async () => {
-    setError('');
-    const saved = saveNativeApiBaseUrl(serverUrlDraft);
-    if (!saved) {
-      setError('أدخل رابط نشر عام صحيح يبدأ بـ https:// (وليس رابط ais-pre المؤقت).');
-      return;
-    }
-    setServerUrlSaving(true);
-    try {
-      const resp = await fetch('/api/owner/status', { credentials: 'include' });
-      const data = (await resp.json().catch(() => ({}))) as { configured?: boolean; source?: string };
-      if (!resp.ok) {
-        setError('تم حفظ الرابط لكن الخادم لم يستجب بعد. تأكد من نشر السيرفر وعمله.');
-        setApiReady(true);
-        return;
-      }
-      setApiReady(true);
-      setShowServerUrlBox(false);
-      setOwnerStatus(data?.source === 'unset' || data?.configured === false ? 'unset' : 'ready');
-    } catch {
-      setError('تعذّر الوصول إلى الرابط. تأكد من أنه يعمل على الإنترنت ويبدأ بـ https://');
-    } finally {
-      setServerUrlSaving(false);
-    }
-  };
-
-
   const handleBiometricLogin = async () => {
     setError('');
     if (!passkeyMeta && ownerPasskeyRegistered) {
@@ -702,59 +670,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
           {showOwnerAccess && (
             <form onSubmit={handleOwnerPasswordSubmit} className="mt-4 pt-4 border-t border-[var(--sat-border)] space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-sm font-bold sat-text-primary">
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>
-                    {ownerStatus === 'unset'
-                      ? standaloneApk
-                        ? 'تعيين باسورد المالك على الهاتف'
-                        : 'إعداد باسورد المالك'
-                      : 'دخول المالك'}
-                  </span>
-                </div>
-                {standaloneApk && (
-                  <button
-                    type="button"
-                    onClick={() => setShowServerUrlBox((v) => !v)}
-                    className="text-[11px] font-semibold text-[var(--sat-text-muted)] hover:underline cursor-pointer"
-                  >
-                    {showServerUrlBox ? 'إخفاء الربط' : 'ربط خادم (اختياري)'}
-                  </button>
-                )}
+              <div className="flex items-center gap-1.5 text-sm font-bold sat-text-primary">
+                <ShieldCheck className="w-4 h-4" />
+                <span>دخول المالك</span>
               </div>
-
-              {standaloneApk && ownerStatus === 'unset' && (
-                <p className="text-xs text-[var(--sat-text-muted)] leading-relaxed">
-                  اختر باسورد المالك مرة واحدة ليُحفظ مشفّراً على هذا الهاتف ويعمل فوراً بدون الحاجة لخادم.
-                </p>
-              )}
-
-              {standaloneApk && showServerUrlBox && (
-                <div className="rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] p-3 space-y-2">
-                  <div className="text-xs font-semibold text-[var(--sat-text)] leading-relaxed">
-                    للمزامنة السحابية لاحقاً، أدخل رابط الخادم العام (يبدأ بـ https://):
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="url"
-                      dir="ltr"
-                      value={serverUrlDraft}
-                      onChange={(e) => setServerUrlDraft(e.target.value)}
-                      placeholder="https://your-app.run.app"
-                      className="flex-1 min-w-0 min-h-[40px] px-2.5 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface)] font-mono-data text-xs focus:outline-none focus:ring-2 focus:ring-[var(--sat-primary)]"
-                    />
-                    <button
-                      type="button"
-                      disabled={serverUrlSaving || !serverUrlDraft.trim()}
-                      onClick={() => void handleSaveServerUrl()}
-                      className="min-h-[40px] px-3 rounded-xl sat-btn-primary text-xs font-bold shrink-0 disabled:opacity-60 cursor-pointer"
-                    >
-                      {serverUrlSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'حفظ'}
-                    </button>
-                  </div>
-                </div>
-              )}
 
               {ownerStatus === 'loading' ? (
                 <div className="min-h-[44px] flex items-center justify-center">
@@ -828,10 +747,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             developerName={config.developerName}
             compact
           />
-
-          <div dir="ltr" className="mt-2 text-center font-mono-data text-[11px] font-semibold text-[var(--sat-text-muted)]">
-            الإصدار v{APP_VERSION}
-          </div>
         </div>
       </div>
     </div>
