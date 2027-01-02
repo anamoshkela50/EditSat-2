@@ -7,6 +7,7 @@ on:
       - master
     paths-ignore:
       - 'APK_DOWNLOAD/app-debug.apk'
+      - 'APK_DOWNLOAD/web-bundle.zip'
       - 'APK_DOWNLOAD/update.json'
       - '.build-outputs/**'
   workflow_dispatch:
@@ -178,12 +179,16 @@ jobs:
           mkdir -p .build-outputs APK_DOWNLOAD
           cp "$APK_SRC" .build-outputs/app-debug.apk
           cp "$APK_SRC" APK_DOWNLOAD/app-debug.apk
+          python3 -c "import os, zipfile, hashlib; out='APK_DOWNLOAD/web-bundle.zip'; root='dist'; z=zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(dp,f), os.path.relpath(os.path.join(dp,f), root)) for dp,_,fs in sorted(os.walk(root)) for f in sorted(fs)]; z.close(); print('web-bundle.zip bytes:', os.path.getsize(out)); print('web-bundle.zip sha256:', hashlib.sha256(open(out,'rb').read()).hexdigest())"
+          BUNDLE_SHA=$(sha256sum APK_DOWNLOAD/web-bundle.zip | awk '{print $1}')
           PUB_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           RELEASE_DL="https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/app-debug.apk"
-          APP_VER="$APP_VER" APP_VC="$APP_VC" BUILD_ID="$APP_BUILD_NUM" RELEASE_DL="$RELEASE_DL" PUB_AT="$PUB_AT" python3 -c "import json, os; data = {'version': os.environ['APP_VER'], 'versionCode': int(os.environ['APP_VC']), 'buildId': os.environ['BUILD_ID'], 'downloadUrl': os.environ['RELEASE_DL'], 'publishedAt': os.environ['PUB_AT']}; open('APK_DOWNLOAD/update.json', 'w', encoding='utf-8').write(json.dumps(data, indent=2) + '\n'); open('.build-outputs/release-notes.md', 'w', encoding='utf-8').write('EditSat Android APK v' + os.environ['APP_VER'] + ' (build ' + os.environ['BUILD_ID'] + ')\n\n<!-- EDITSAT_META:' + json.dumps(data, separators=(',', ':')) + ' -->\n')"
+          RAW_BUNDLE_URL="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}/APK_DOWNLOAD/web-bundle.zip"
+          RELEASE_BUNDLE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/web-bundle.zip"
+          APP_VER="$APP_VER" APP_VC="$APP_VC" BUILD_ID="$APP_BUILD_NUM" RELEASE_DL="$RELEASE_DL" RAW_BUNDLE_URL="$RAW_BUNDLE_URL" RELEASE_BUNDLE_URL="$RELEASE_BUNDLE_URL" BUNDLE_SHA="$BUNDLE_SHA" PUB_AT="$PUB_AT" python3 -c "import json, os; data = {'version': os.environ['APP_VER'], 'versionCode': int(os.environ['APP_VC']), 'buildId': os.environ['BUILD_ID'], 'downloadUrl': os.environ['RELEASE_DL'], 'webBundleUrl': os.environ['RAW_BUNDLE_URL'], 'webBundleFallbackUrl': os.environ['RELEASE_BUNDLE_URL'], 'webBundleSha256': os.environ['BUNDLE_SHA'], 'publishedAt': os.environ['PUB_AT']}; open('APK_DOWNLOAD/update.json', 'w', encoding='utf-8').write(json.dumps(data, indent=2) + '\n'); open('.build-outputs/release-notes.md', 'w', encoding='utf-8').write('EditSat Android APK v' + os.environ['APP_VER'] + ' (build ' + os.environ['BUILD_ID'] + ')\n\n<!-- EDITSAT_META:' + json.dumps(data, separators=(',', ':')) + ' -->\n')"
           echo "Generated APK_DOWNLOAD/update.json:"
           cat APK_DOWNLOAD/update.json
-          ls -lh .build-outputs/app-debug.apk APK_DOWNLOAD/app-debug.apk
+          ls -lh .build-outputs/app-debug.apk APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/web-bundle.zip
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
@@ -200,13 +205,13 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             if gh release view latest >/dev/null 2>&1; then
-              if gh release upload latest APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json --clobber && \
+              if gh release upload latest APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/web-bundle.zip APK_DOWNLOAD/update.json --clobber && \
                  gh release edit latest --title "EditSat v${APP_VER} (build ${APP_BUILD_NUM})" --notes-file .build-outputs/release-notes.md; then
                 echo "Release updated successfully."
                 exit 0
               fi
             else
-              if gh release create latest APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json \
+              if gh release create latest APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/web-bundle.zip APK_DOWNLOAD/update.json \
                 --title "EditSat v${APP_VER} (build ${APP_BUILD_NUM})" \
                 --notes-file .build-outputs/release-notes.md \
                 --latest; then
@@ -220,16 +225,16 @@ jobs:
           echo "ERROR: Failed to publish GitHub Release after 3 attempts."
           exit 1
 
-      - name: Commit real APK and update.json to APK_DOWNLOAD folder
+      - name: Commit real APK, live bundle, and update.json to APK_DOWNLOAD folder
         shell: bash
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json
+          git add -f APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/web-bundle.zip APK_DOWNLOAD/update.json
           if git diff --cached --quiet; then
             echo "APK_DOWNLOAD files are already up to date."
           else
-            git commit -m "build(apk): update v${APP_VER} APK and update.json [skip ci]"
+            git commit -m "build(apk): update v${APP_VER} APK, web-bundle, and update.json [skip ci]"
             git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi

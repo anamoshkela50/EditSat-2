@@ -12,7 +12,7 @@ interface ExternalLinkPluginInterface {
 }
 
 interface InAppUpdaterProgressEvent {
-  status: 'downloading' | 'installing' | 'permission_required' | 'error';
+  status: 'downloading' | 'installing' | 'applied' | 'permission_required' | 'error';
   percent: number;
   downloadedBytes?: number;
   totalBytes?: number;
@@ -20,6 +20,13 @@ interface InAppUpdaterProgressEvent {
 }
 
 interface InAppUpdaterPluginInterface {
+  applyLiveUpdate(options: {
+    url: string;
+    fallbackUrl?: string;
+    sha256?: string;
+    buildId?: string;
+    version?: string;
+  }): Promise<{ started: boolean; alreadyUpdating?: boolean }>;
   downloadAndInstall(options: { url: string }): Promise<{ started: boolean; alreadyDownloading?: boolean }>;
   installPendingUpdate(options?: { force?: boolean }): Promise<{ ready: boolean; launched: boolean; pendingPermission: boolean }>;
   addListener(
@@ -71,6 +78,9 @@ interface VersionPayload {
 interface RemoteNoticeWithCode extends AppUpdateNotice {
   versionCode?: number;
   buildId?: number;
+  webBundleUrl?: string;
+  webBundleFallbackUrl?: string;
+  webBundleSha256?: string;
 }
 
 function readLastSeenVersion(): string {
@@ -192,11 +202,26 @@ function parseUpdateJsonPayload(raw: unknown): RemoteNoticeWithCode | null {
     typeof obj.downloadUrl === 'string' && isSafeHttpUrl(obj.downloadUrl)
       ? obj.downloadUrl.trim()
       : GITHUB_DEFAULT_APK_URL;
+  const webBundleUrl =
+    typeof obj.webBundleUrl === 'string' && isSafeHttpUrl(obj.webBundleUrl)
+      ? obj.webBundleUrl.trim()
+      : '';
+  const webBundleFallbackUrl =
+    typeof obj.webBundleFallbackUrl === 'string' && isSafeHttpUrl(obj.webBundleFallbackUrl)
+      ? obj.webBundleFallbackUrl.trim()
+      : '';
+  const webBundleSha256 =
+    typeof obj.webBundleSha256 === 'string' && /^[a-f0-9]{64}$/i.test(obj.webBundleSha256.trim())
+      ? obj.webBundleSha256.trim().toLowerCase()
+      : '';
   return {
     enabled: true,
     latestVersion: version,
     versionCode,
     buildId,
+    webBundleUrl,
+    webBundleFallbackUrl,
+    webBundleSha256,
     title: 'تحديث جديد متاح',
     changelog: '',
     downloadUrl: dl,
@@ -352,7 +377,7 @@ export const AppUpdateBanner: React.FC = () => {
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [lastCheckResult, setLastCheckResult] = useState<'idle' | 'up_to_date' | 'error'>('idle');
   const [nativeDlState, setNativeDlState] = useState<{
-    status: 'idle' | 'downloading' | 'installing' | 'permission_required' | 'error';
+    status: 'idle' | 'downloading' | 'installing' | 'applied' | 'permission_required' | 'error';
     percent: number;
     message: string;
   }>({ status: 'idle', percent: 0, message: '' });
@@ -693,8 +718,28 @@ export const AppUpdateBanner: React.FC = () => {
     setDismissedKey(getNoticeBuildKey(activeReleaseNotice));
   };
 
-  const handleNativeInAppUpdate = async (url: string) => {
-    if (nativeDlState.status === 'downloading') return;
+  const handleNativeInAppUpdate = async (notice: RemoteNoticeWithCode) => {
+    if (nativeDlState.status === 'downloading' || nativeDlState.status === 'applied') return;
+
+    // 1) Preferred path: instant live OTA web-bundle update (no APK reinstall, no conflict, no Play Protect prompt)
+    if (notice.webBundleUrl && isSafeHttpUrl(notice.webBundleUrl)) {
+      setNativeDlState({ status: 'downloading', percent: 0, message: '' });
+      try {
+        await InAppUpdater.applyLiveUpdate({
+          url: notice.webBundleUrl,
+          fallbackUrl: notice.webBundleFallbackUrl || '',
+          sha256: notice.webBundleSha256 || '',
+          buildId: String(notice.buildId ?? notice.versionCode ?? notice.latestVersion),
+          version: notice.latestVersion,
+        });
+        return;
+      } catch {
+        // Older APK without applyLiveUpdate falls through once to APK installer below
+      }
+    }
+
+    // 2) Fallback: native APK installer (only needed when updating from pre-OTA builds <= v1.0.10)
+    const url = notice.downloadUrl;
     if (nativeDlState.status === 'permission_required') {
       try {
         const res = await InAppUpdater.installPendingUpdate({ force: true });
@@ -738,155 +783,132 @@ export const AppUpdateBanner: React.FC = () => {
 
   if (showReleaseModal && activeReleaseNotice) {
     const hasDownloadLink = Boolean(
-      activeReleaseNotice.downloadUrl && isSafeHttpUrl(activeReleaseNotice.downloadUrl)
+      (activeReleaseNotice.webBundleUrl && isSafeHttpUrl(activeReleaseNotice.webBundleUrl)) ||
+        (activeReleaseNotice.downloadUrl && isSafeHttpUrl(activeReleaseNotice.downloadUrl))
     );
+    const isBusy =
+      nativeDlState.status === 'downloading' ||
+      nativeDlState.status === 'installing' ||
+      nativeDlState.status === 'applied';
 
     return (
       <div
         dir="rtl"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="app-update-modal-title"
-        className={`fixed inset-0 z-[200] flex items-center justify-center p-4 ${
-          activeReleaseNotice.required ? 'bg-slate-950/85 backdrop-blur-md' : 'bg-black/60 backdrop-blur-sm'
-        }`}
-        onClick={() => {
-          if (!activeReleaseNotice.required) handleDismissOptional();
-        }}
+        role="status"
+        aria-live="polite"
+        aria-labelledby="app-update-banner-title"
+        className="fixed top-2.5 left-1/2 z-[200] w-[calc(100%-1.25rem)] max-w-md -translate-x-1/2"
       >
         <div
-          className="w-full max-w-sm rounded-3xl border border-[var(--sat-border)] bg-white dark:bg-slate-900 text-[var(--sat-text)] shadow-2xl overflow-hidden"
-          onClick={(e) => e.stopPropagation()}
+          className={`rounded-2xl shadow-2xl overflow-hidden border text-white ${
+            activeReleaseNotice.required
+              ? 'bg-red-700 border-red-500/60'
+              : 'bg-[#1E2B7B] border-white/15'
+          }`}
         >
-          {/* Compact Navy Header matching user's reference */}
-          <div
-            className={`px-5 py-4 flex items-center justify-between gap-3 ${
-              activeReleaseNotice.required ? 'bg-red-700 text-white' : 'bg-[#1E2B7B] text-white'
-            }`}
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="px-3.5 py-2.5 flex items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/15">
               {activeReleaseNotice.required ? (
-                <ShieldAlert className="w-5 h-5 text-amber-300 shrink-0" />
+                <ShieldAlert className="w-4 h-4 text-amber-300" />
               ) : (
-                <Sparkles className="w-5 h-5 text-amber-300 shrink-0" />
+                <Sparkles className="w-4 h-4 text-amber-300" />
               )}
-              <h2 id="app-update-modal-title" className="text-base font-extrabold truncate">
-                {activeReleaseNotice.required ? 'تحديث إجباري متاح' : 'تحديث جديد متاح'}
-              </h2>
+            </div>
+
+            <div className="min-w-0 flex-1 flex items-center gap-2">
+              <span id="app-update-banner-title" className="text-sm font-extrabold truncate">
+                {activeReleaseNotice.required ? 'تحديث إجباري جديد' : 'تحديث جديد متاح'}
+              </span>
               <span
                 dir="ltr"
-                className="font-mono-data text-xs font-bold px-2.5 py-0.5 rounded-full bg-white/15 text-white shrink-0"
+                className="font-mono-data text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/15 text-white shrink-0"
               >
                 v{activeReleaseNotice.latestVersion}
               </span>
             </div>
-            {!activeReleaseNotice.required && (
+
+            {hasDownloadLink ? (
+              isNative ? (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleNativeInAppUpdate(activeReleaseNotice)}
+                  className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-extrabold text-[#1E2B7B] shadow-sm transition hover:bg-amber-50 active:scale-[0.97] disabled:opacity-85 cursor-pointer"
+                >
+                  {isBusy ? (
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {nativeDlState.status === 'downloading'
+                      ? `${nativeDlState.percent}%`
+                      : nativeDlState.status === 'installing' || nativeDlState.status === 'applied'
+                      ? 'جارٍ التحديث...'
+                      : nativeDlState.status === 'permission_required'
+                      ? 'تثبيت الآن'
+                      : nativeDlState.status === 'error'
+                      ? 'إعادة'
+                      : 'تحديث'}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleApplyWebRefresh()}
+                  disabled={updating}
+                  className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-extrabold text-[#1E2B7B] shadow-sm transition hover:bg-amber-50 active:scale-[0.97] disabled:opacity-85 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${updating ? 'animate-spin' : ''}`} />
+                  <span>{updating ? 'جارٍ...' : 'تحديث'}</span>
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleApplyWebRefresh()}
+                disabled={updating}
+                className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-extrabold text-[#1E2B7B] shadow-sm transition hover:bg-amber-50 active:scale-[0.97] disabled:opacity-85 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${updating ? 'animate-spin' : ''}`} />
+                <span>{updating ? 'جارٍ...' : 'تحديث'}</span>
+              </button>
+            )}
+
+            {!activeReleaseNotice.required && !isBusy && (
               <button
                 type="button"
                 aria-label="إغلاق"
                 onClick={handleDismissOptional}
                 className="p-1 rounded-lg hover:bg-white/15 transition cursor-pointer shrink-0"
               >
-                <X className="w-5 h-5 text-white" />
+                <X className="w-4 h-4 text-white" />
               </button>
             )}
           </div>
 
-          {/* Minimal Manual Action Buttons & In-App Download Progress — zero explanation text */}
-          <div className="p-4 space-y-3">
-            {isNative && (nativeDlState.status === 'downloading' || nativeDlState.status === 'installing') && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200">
-                  <span>{nativeDlState.status === 'installing' ? 'جارٍ فتح المثبّت...' : 'جارٍ التحميل داخل التطبيق...'}</span>
-                  <span dir="ltr" className="font-mono-data">{nativeDlState.percent}%</span>
-                </div>
-                <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-150 ${
-                      activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
-                    }`}
-                    style={{ width: `${nativeDlState.percent}%` }}
-                  />
-                </div>
+          {isNative && isBusy && (
+            <div className="px-3.5 pb-2.5">
+              <div className="w-full h-1.5 rounded-full bg-white/20 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-amber-300 transition-all duration-150"
+                  style={{ width: `${Math.max(4, nativeDlState.percent)}%` }}
+                />
               </div>
-            )}
-
-            {isNative && nativeDlState.status === 'error' && nativeDlState.message && (
-              <p className="text-xs font-bold text-center text-red-600 dark:text-red-400">
-                {nativeDlState.message}
-              </p>
-            )}
-
-            {isNative && nativeDlState.status === 'permission_required' && (
-              <p className="text-xs font-bold text-center text-amber-700 dark:text-amber-400">
-                اسمح بتثبيت التطبيق ثم اضغط تثبيت الآن
-              </p>
-            )}
-
-            <div className="flex items-center gap-2.5">
-              {hasDownloadLink ? (
-                isNative ? (
-                  <button
-                    type="button"
-                    disabled={nativeDlState.status === 'downloading'}
-                    onClick={() => void handleNativeInAppUpdate(activeReleaseNotice.downloadUrl)}
-                    className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] disabled:opacity-80 text-white cursor-pointer ${
-                      activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
-                    }`}
-                  >
-                    {nativeDlState.status === 'downloading' ? (
-                      <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
-                    ) : (
-                      <Download className="w-4 h-4 shrink-0" />
-                    )}
-                    <span>
-                      {nativeDlState.status === 'downloading'
-                        ? `جارٍ التحميل ${nativeDlState.percent}%`
-                        : nativeDlState.status === 'permission_required'
-                        ? 'تثبيت الآن'
-                        : nativeDlState.status === 'error'
-                        ? 'إعادة المحاولة'
-                        : 'تحديث الآن'}
-                    </span>
-                  </button>
-                ) : (
-                  <a
-                    href={activeReleaseNotice.downloadUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] text-white ${
-                      activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
-                    }`}
-                  >
-                    <Download className="w-4 h-4 shrink-0" />
-                    <span>تحديث الآن</span>
-                  </a>
-                )
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleApplyWebRefresh()}
-                  disabled={updating}
-                  className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] disabled:opacity-70 cursor-pointer text-white ${
-                    activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
-                  }`}
-                >
-                  <RefreshCw className={`w-4 h-4 shrink-0 ${updating ? 'animate-spin' : ''}`} />
-                  <span>{updating ? 'جارٍ التحديث...' : 'تحديث الآن'}</span>
-                </button>
-              )}
-
-              {!activeReleaseNotice.required && nativeDlState.status !== 'downloading' && (
-                <button
-                  type="button"
-                  onClick={handleDismissOptional}
-                  className="min-h-[48px] px-5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
-                >
-                  لاحقاً
-                </button>
-              )}
             </div>
-          </div>
+          )}
+
+          {isNative && nativeDlState.status === 'error' && nativeDlState.message && (
+            <div className="px-3.5 pb-2 text-[11px] font-bold text-amber-200 text-center">
+              {nativeDlState.message}
+            </div>
+          )}
+
+          {isNative && nativeDlState.status === 'permission_required' && (
+            <div className="px-3.5 pb-2 text-[11px] font-bold text-amber-200 text-center">
+              اسمح بالتثبيت ثم اضغط تثبيت الآن
+            </div>
+          )}
         </div>
       </div>
     );
