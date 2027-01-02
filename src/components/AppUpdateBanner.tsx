@@ -6,6 +6,7 @@ import { isNativeCapacitorRuntime } from '../lib/apiBridge';
 import { isStandaloneApkMode } from '../lib/localApkAuth';
 import {
   APP_VERSION,
+  APP_VERSION_CODE,
   compareVersions,
   isSafeHttpUrl,
   normalizeVersion,
@@ -19,6 +20,11 @@ import type { AppUpdateNotice } from '../types';
 
 declare const __APP_BUILD_ID__: string | undefined;
 
+const GITHUB_REPO = 'anamoshkela50/EditSat-2';
+const GITHUB_UPDATE_JSON_URL = `https://raw.githubusercontent.com/${GITHUB_REPO}/main/APK_DOWNLOAD/update.json`;
+const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+const GITHUB_DEFAULT_APK_URL = `https://github.com/${GITHUB_REPO}/releases/download/latest/app-debug.apk`;
+
 const VERSION_CHECK_INTERVAL_MS = 2 * 60 * 1000; // Every 2 minutes
 const SW_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Every 5 minutes
 const LS_LAST_SEEN_VERSION_KEY = 'editsat_last_seen_app_version_v1';
@@ -27,6 +33,10 @@ const LS_LAST_SEEN_BUILD_ID_KEY = 'editsat_last_seen_build_id_v1';
 interface VersionPayload {
   version?: string;
   builtAt?: string;
+}
+
+interface RemoteNoticeWithCode extends AppUpdateNotice {
+  versionCode?: number;
 }
 
 function readLastSeenVersion(): string {
@@ -99,6 +109,85 @@ function pickNewerNotice(a: AppUpdateNotice | null, b: AppUpdateNotice | null): 
   return validA || validB || null;
 }
 
+async function fetchGitHubAppUpdate(): Promise<RemoteNoticeWithCode | null> {
+  const ts = Date.now();
+  // 1) Primary: raw GitHub APK_DOWNLOAD/update.json (CORS *, zero rate limits)
+  try {
+    const resp = await fetch(`${GITHUB_UPDATE_JSON_URL}?t=${ts}`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (resp.ok) {
+      const raw = (await resp.json()) as Record<string, unknown>;
+      const version =
+        typeof raw?.version === 'string' ? normalizeVersion(raw.version) : '';
+      const versionCode =
+        typeof raw?.versionCode === 'number' && Number.isFinite(raw.versionCode)
+          ? raw.versionCode
+          : undefined;
+      const dl =
+        typeof raw?.downloadUrl === 'string' && isSafeHttpUrl(raw.downloadUrl)
+          ? raw.downloadUrl.trim()
+          : GITHUB_DEFAULT_APK_URL;
+      if (version) {
+        return {
+          enabled: true,
+          latestVersion: version,
+          versionCode,
+          title: 'تحديث جديد متاح',
+          changelog: '',
+          downloadUrl: dl,
+          required: Boolean(raw?.required),
+          publishedAt: typeof raw?.publishedAt === 'string' ? raw.publishedAt : '',
+        };
+      }
+    }
+  } catch {
+    // Fall through to GitHub Releases API
+  }
+
+  // 2) Fallback: public GitHub Releases API (CORS *)
+  try {
+    const resp = await fetch(`${GITHUB_LATEST_RELEASE_API}?t=${ts}`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (resp.ok) {
+      const rel = (await resp.json()) as {
+        name?: string;
+        tag_name?: string;
+        published_at?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const matchSource = `${rel.name || ''} ${rel.tag_name || ''}`;
+      const m = matchSource.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+      const version = m ? normalizeVersion(m[1]) : '';
+      const apkAsset = rel.assets?.find(
+        (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+      );
+      const dl =
+        apkAsset?.browser_download_url && isSafeHttpUrl(apkAsset.browser_download_url)
+          ? apkAsset.browser_download_url
+          : GITHUB_DEFAULT_APK_URL;
+      if (version) {
+        return {
+          enabled: true,
+          latestVersion: version,
+          title: 'تحديث جديد متاح',
+          changelog: '',
+          downloadUrl: dl,
+          required: false,
+          publishedAt: rel.published_at || '',
+        };
+      }
+    }
+  } catch {
+    // Ignore offline errors cleanly
+  }
+
+  return null;
+}
+
 async function fetchServerAppUpdate(): Promise<AppUpdateNotice | null> {
   if (isStandaloneApkMode()) return null;
   try {
@@ -142,7 +231,8 @@ async function fetchRemoteBuildVersion(): Promise<string | null> {
 }
 
 export const AppUpdateBanner: React.FC = () => {
-  // 1) Owner-broadcast Release / APK Update Notice (Server + Firestore real-time)
+  // 1) Automatic Release / APK Update Notice (GitHub Release + Server + Firestore)
+  const [githubNotice, setGithubNotice] = useState<RemoteNoticeWithCode | null>(null);
   const [serverNotice, setServerNotice] = useState<AppUpdateNotice | null>(null);
   const [firestoreNotice, setFirestoreNotice] = useState<AppUpdateNotice | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string>('');
@@ -173,9 +263,15 @@ export const AppUpdateBanner: React.FC = () => {
   }, [isNative]);
 
   const checkAllUpdates = useCallback(async () => {
-    const notice = await fetchServerAppUpdate();
-    if (isMountedRef.current && notice) {
-      setServerNotice(notice);
+    const [ghNotice, srvNotice] = await Promise.all([
+      fetchGitHubAppUpdate(),
+      fetchServerAppUpdate(),
+    ]);
+    if (isMountedRef.current && ghNotice) {
+      setGithubNotice(ghNotice);
+    }
+    if (isMountedRef.current && srvNotice) {
+      setServerNotice(srvNotice);
     }
 
     if (!isNative) {
@@ -306,11 +402,15 @@ export const AppUpdateBanner: React.FC = () => {
   }, [checkAllUpdates, isNative, triggerPwaBanner]);
 
   const activeReleaseNotice = useMemo(() => {
-    const picked = pickNewerNotice(serverNotice, firestoreNotice);
+    const pickedA = pickNewerNotice(serverNotice, firestoreNotice);
+    const picked = pickNewerNotice(pickedA, githubNotice) as RemoteNoticeWithCode | null;
     if (!picked || !picked.enabled) return null;
-    if (compareVersions(picked.latestVersion, APP_VERSION) <= 0) return null;
+    const isNewerVersion = compareVersions(picked.latestVersion, APP_VERSION) > 0;
+    const isNewerCode =
+      typeof picked.versionCode === 'number' && picked.versionCode > APP_VERSION_CODE;
+    if (!isNewerVersion && !isNewerCode) return null;
     return picked;
-  }, [serverNotice, firestoreNotice]);
+  }, [serverNotice, firestoreNotice, githubNotice]);
 
   // Share live update status with ContactFooter (version + whether an update exists)
   useEffect(() => {
@@ -414,106 +514,80 @@ export const AppUpdateBanner: React.FC = () => {
         }}
       >
         <div
-          className="w-full max-w-md rounded-3xl border border-[var(--sat-border)] bg-[var(--sat-surface)] text-[var(--sat-text)] shadow-2xl overflow-hidden"
+          className="w-full max-w-sm rounded-3xl border border-[var(--sat-border)] bg-white dark:bg-slate-900 text-[var(--sat-text)] shadow-2xl overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Branded Header */}
+          {/* Compact Navy Header matching user's reference */}
           <div
-            className={`p-5 flex items-start justify-between gap-3 ${
-              activeReleaseNotice.required
-                ? 'bg-gradient-to-l from-red-600 to-rose-700 text-white'
-                : 'bg-gradient-to-l from-[#0B57D0] to-[#1D4ED8] text-white'
+            className={`px-5 py-4 flex items-center justify-between gap-3 ${
+              activeReleaseNotice.required ? 'bg-red-700 text-white' : 'bg-[#1E2B7B] text-white'
             }`}
           >
-            <div className="flex items-start gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
-                {activeReleaseNotice.required ? (
-                  <ShieldAlert className="w-6 h-6 text-white" />
-                ) : (
-                  <Sparkles className="w-6 h-6 text-white" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="text-[11px] font-bold opacity-90">
-                  {activeReleaseNotice.required ? 'تحديث إجباري' : 'تحديث جديد'}
-                </div>
-                <h2 id="app-update-modal-title" className="text-base sm:text-lg font-extrabold leading-snug mt-0.5">
-                  {activeReleaseNotice.title}
-                </h2>
-              </div>
+            <div className="flex items-center gap-2.5 min-w-0">
+              {activeReleaseNotice.required ? (
+                <ShieldAlert className="w-5 h-5 text-amber-300 shrink-0" />
+              ) : (
+                <Sparkles className="w-5 h-5 text-amber-300 shrink-0" />
+              )}
+              <h2 id="app-update-modal-title" className="text-base font-extrabold truncate">
+                {activeReleaseNotice.required ? 'تحديث إجباري متاح' : 'تحديث جديد متاح'}
+              </h2>
+              <span
+                dir="ltr"
+                className="font-mono-data text-xs font-bold px-2.5 py-0.5 rounded-full bg-white/15 text-white shrink-0"
+              >
+                v{activeReleaseNotice.latestVersion}
+              </span>
             </div>
             {!activeReleaseNotice.required && (
               <button
                 type="button"
                 aria-label="إغلاق"
                 onClick={handleDismissOptional}
-                className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 transition cursor-pointer shrink-0"
+                className="p-1 rounded-lg hover:bg-white/15 transition cursor-pointer shrink-0"
               >
-                <X className="w-4 h-4 text-white" />
+                <X className="w-5 h-5 text-white" />
               </button>
             )}
           </div>
 
-          <div className="p-5 space-y-4">
-            {/* Version Comparison Row */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded-2xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] p-3 text-center">
-                <div className="text-[11px] font-semibold text-[var(--sat-text-muted)]">الإصدار الحالي</div>
-                <div dir="ltr" className="font-mono-data text-base font-extrabold mt-0.5">
-                  v{APP_VERSION}
-                </div>
-              </div>
-              <div className="rounded-2xl border border-[var(--sat-primary)]/35 bg-[var(--sat-primary-soft)] p-3 text-center">
-                <div className="text-[11px] font-bold sat-text-primary">الإصدار الجديد</div>
-                <div dir="ltr" className="font-mono-data text-base font-extrabold sat-text-primary mt-0.5">
-                  v{activeReleaseNotice.latestVersion}
-                </div>
-              </div>
-            </div>
+          {/* Minimal Manual Action Buttons — zero explanation text */}
+          <div className="p-4 flex items-center gap-2.5">
+            {hasDownloadLink ? (
+              <a
+                href={activeReleaseNotice.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] text-white ${
+                  activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
+                }`}
+              >
+                <Download className="w-4 h-4 shrink-0" />
+                <span>تحديث الآن</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleApplyWebRefresh()}
+                disabled={updating}
+                className={`flex-1 min-h-[48px] px-4 rounded-2xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-110 active:scale-[0.99] disabled:opacity-70 cursor-pointer text-white ${
+                  activeReleaseNotice.required ? 'bg-red-700' : 'bg-[#1E2B7B]'
+                }`}
+              >
+                <RefreshCw className={`w-4 h-4 shrink-0 ${updating ? 'animate-spin' : ''}`} />
+                <span>{updating ? 'جارٍ التحديث...' : 'تحديث الآن'}</span>
+              </button>
+            )}
 
-
-            {/* Action Buttons */}
-            <div className="flex items-center gap-2.5 pt-1">
-              {hasDownloadLink ? (
-                <a
-                  href={activeReleaseNotice.downloadUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={`flex-1 min-h-[46px] px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-95 active:scale-[0.99] ${
-                    activeReleaseNotice.required
-                      ? 'bg-red-600 text-white'
-                      : 'sat-btn-primary'
-                  }`}
-                >
-                  <Download className="w-4 h-4 shrink-0" />
-                  <span>تحديث الآن</span>
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleApplyWebRefresh()}
-                  disabled={updating}
-                  className={`flex-1 min-h-[46px] px-4 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 shadow-sm transition hover:brightness-95 active:scale-[0.99] disabled:opacity-70 cursor-pointer ${
-                    activeReleaseNotice.required
-                      ? 'bg-red-600 text-white'
-                      : 'sat-btn-primary'
-                  }`}
-                >
-                  <RefreshCw className={`w-4 h-4 shrink-0 ${updating ? 'animate-spin' : ''}`} />
-                  <span>{updating ? 'جارٍ التحديث...' : 'تحديث الآن'}</span>
-                </button>
-              )}
-
-              {!activeReleaseNotice.required && (
-                <button
-                  type="button"
-                  onClick={handleDismissOptional}
-                  className="min-h-[46px] px-4 rounded-xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)] text-sm font-bold text-[var(--sat-text)] hover:brightness-95 transition cursor-pointer"
-                >
-                  لاحقاً
-                </button>
-              )}
-            </div>
+            {!activeReleaseNotice.required && (
+              <button
+                type="button"
+                onClick={handleDismissOptional}
+                className="min-h-[48px] px-5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition cursor-pointer shrink-0"
+              >
+                لاحقاً
+              </button>
+            )}
           </div>
         </div>
       </div>

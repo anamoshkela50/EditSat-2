@@ -7,6 +7,7 @@ on:
       - master
     paths-ignore:
       - 'APK_DOWNLOAD/app-debug.apk'
+      - 'APK_DOWNLOAD/update.json'
       - '.build-outputs/**'
   workflow_dispatch:
 
@@ -110,6 +111,24 @@ jobs:
           mkdir -p .build-outputs APK_DOWNLOAD
           cp "$APK_SRC" .build-outputs/app-debug.apk
           cp "$APK_SRC" APK_DOWNLOAD/app-debug.apk
+          APP_VER=$(grep -oE "APP_VERSION\s*=\s*'[^']+'" src/lib/appVersion.ts | head -n1 | sed -E "s/.*'([^']+)'.*/\1/")
+          APP_VC=$(grep -oE "versionCode\s+[0-9]+" android/app/build.gradle | head -n1 | awk '{print $2}')
+          if [ -z "$APP_VER" ]; then APP_VER="1.0.2"; fi
+          if [ -z "$APP_VC" ]; then APP_VC="1"; fi
+          PUB_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          RELEASE_DL="https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/app-debug.apk"
+          cat > APK_DOWNLOAD/update.json <<EOF
+{
+  "version": "${APP_VER}",
+  "versionCode": ${APP_VC},
+  "buildId": "${GITHUB_RUN_NUMBER}",
+  "downloadUrl": "${RELEASE_DL}",
+  "publishedAt": "${PUB_AT}"
+}
+EOF
+          echo "APP_VER=${APP_VER}" >> "$GITHUB_ENV"
+          echo "Generated APK_DOWNLOAD/update.json:"
+          cat APK_DOWNLOAD/update.json
           ls -lh .build-outputs/app-debug.apk APK_DOWNLOAD/app-debug.apk
 
       - name: Upload debug APK artifact
@@ -120,16 +139,16 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Commit real APK to APK_DOWNLOAD folder
+      - name: Commit real APK and update manifest to APK_DOWNLOAD folder
         shell: bash
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f APK_DOWNLOAD/app-debug.apk
+          git add -f APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json
           if git diff --cached --quiet; then
-            echo "APK_DOWNLOAD/app-debug.apk is already up to date."
+            echo "APK_DOWNLOAD files are already up to date."
           else
-            git commit -m "build(apk): update APK_DOWNLOAD/app-debug.apk [skip ci]"
+            git commit -m "build(apk): update v${APP_VER} APK and update.json [skip ci]"
             git pull --rebase origin "${GITHUB_REF_NAME}" || true
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
@@ -140,10 +159,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest APK_DOWNLOAD/app-debug.apk --clobber
+            gh release upload latest APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json --clobber
+            gh release edit latest --title "EditSat v${APP_VER}" --notes "EditSat Android APK v${APP_VER}"
           else
-            gh release create latest APK_DOWNLOAD/app-debug.apk \
-              --title "EditSat Android APK (Latest)" \
-              --notes "أحدث نسخة حقيقية قابلة للتثبيت من تطبيق EditSat للأندرويد." \
+            gh release create latest APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json \
+              --title "EditSat v${APP_VER}" \
+              --notes "EditSat Android APK v${APP_VER}" \
               --latest
           fi

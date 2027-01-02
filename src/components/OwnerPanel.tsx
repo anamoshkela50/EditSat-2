@@ -12,7 +12,6 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
-  BellRing,
   Check,
   ChevronDown,
   ChevronUp,
@@ -72,7 +71,6 @@ import {
   updateLocalCode,
   verifyLocalOwnerPassword,
 } from '../lib/localApkAuth';
-import { OwnerUpdatesPanel } from './OwnerUpdatesPanel';
 import {
   DEFAULT_APP_CONFIG,
   RECEIVER_CODE_GROUPS,
@@ -95,7 +93,7 @@ interface OwnerPanelProps {
   onToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-type OwnerSubTab = 'codes' | 'updates' | 'identity' | 'theme' | 'layout' | 'links';
+type OwnerSubTab = 'codes' | 'identity' | 'theme' | 'layout' | 'links';
 
 const THEME_PRESETS = [
   {
@@ -161,7 +159,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       const saved = localStorage.getItem('editsat_owner_subtab_v1') as OwnerSubTab | null;
       if (
         saved === 'codes' ||
-        saved === 'updates' ||
         saved === 'identity' ||
         saved === 'theme' ||
         saved === 'layout' ||
@@ -1224,7 +1221,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
 
   const subTabs: Array<{ id: OwnerSubTab; label: string; icon: React.ReactNode }> = [
     { id: 'codes', label: 'أكواد الدخول', icon: <KeyRound className="w-4 h-4" /> },
-    { id: 'updates', label: 'إشعارات التحديث', icon: <BellRing className="w-4 h-4" /> },
     { id: 'identity', label: 'الإعدادات والباسورد', icon: <Settings className="w-4 h-4" /> },
     { id: 'theme', label: 'الألوان', icon: <Palette className="w-4 h-4" /> },
     { id: 'layout', label: 'التخطيط والأقسام', icon: <Layout className="w-4 h-4" /> },
@@ -1275,8 +1271,8 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
       </div>
 
 
-      {/* Sub Tabs — balanced 3x2 grid on mobile/tablet, 1 row on desktop */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+      {/* Sub Tabs — balanced grid on mobile/tablet, 1 row on desktop */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
         {subTabs.map((t) => (
           <button
             key={t.id}
@@ -1293,15 +1289,6 @@ export const OwnerPanel: React.FC<OwnerPanelProps> = ({
           </button>
         ))}
       </div>
-
-      {/* APP UPDATES BROADCAST TAB */}
-      {subTab === 'updates' && (
-        <OwnerUpdatesPanel
-          ownerToken={ownerToken}
-          hasFirebaseOwnerAuth={hasFirebaseOwnerAuth}
-          onToast={onToast}
-        />
-      )}
 
       {/* ACCESS CODES TAB */}
       {subTab === 'codes' && (
