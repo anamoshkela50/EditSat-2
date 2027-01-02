@@ -223,26 +223,51 @@ async function fetchGitHubAppUpdate(): Promise<RemoteNoticeWithCode | null> {
       const rel = (await resp.json()) as {
         name?: string;
         tag_name?: string;
+        body?: string;
         published_at?: string;
         assets?: Array<{ name?: string; browser_download_url?: string; updated_at?: string }>;
       };
-      const matchSource = `${rel.name || ''} ${rel.tag_name || ''}`;
-      const m = matchSource.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
-      const version = m ? normalizeVersion(m[1]) : '';
+
       const apkAsset = rel.assets?.find(
         (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
       );
-      const dl =
+      const assetDl =
         apkAsset?.browser_download_url && isSafeHttpUrl(apkAsset.browser_download_url)
           ? apkAsset.browser_download_url
           : GITHUB_DEFAULT_APK_URL;
+
+      // Primary: read exact structured metadata embedded by CI in the release body
+      const bodyStr = typeof rel.body === 'string' ? rel.body : '';
+      const metaMatch = bodyStr.match(/EDITSAT_META:(\{[\s\S]*?\})\s*-->/);
+      if (metaMatch?.[1]) {
+        try {
+          const parsedMeta = parseUpdateJsonPayload(JSON.parse(metaMatch[1]));
+          if (parsedMeta) {
+            return {
+              ...parsedMeta,
+              downloadUrl: isSafeHttpUrl(parsedMeta.downloadUrl) ? parsedMeta.downloadUrl : assetDl,
+              publishedAt: parsedMeta.publishedAt || apkAsset?.updated_at || rel.published_at || '',
+            };
+          }
+        } catch {
+          // Fall through to title/tag parsing
+        }
+      }
+
+      // Fallback: parse version and optional build number from release title/tag
+      const matchSource = `${rel.name || ''} ${rel.tag_name || ''}`;
+      const m = matchSource.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+      const version = m ? normalizeVersion(m[1]) : '';
       if (!version) return null;
+      const buildMatch = matchSource.match(/build\s*#?\s*(\d+)/i);
+      const buildId = buildMatch ? parsePositiveInt(buildMatch[1]) : undefined;
       return {
         enabled: true,
         latestVersion: version,
+        buildId,
         title: 'تحديث جديد متاح',
         changelog: '',
-        downloadUrl: dl,
+        downloadUrl: assetDl,
         required: false,
         publishedAt: apkAsset?.updated_at || rel.published_at || '',
       };
@@ -251,8 +276,8 @@ async function fetchGitHubAppUpdate(): Promise<RemoteNoticeWithCode | null> {
     }
   })();
 
-  const [rawNotice, apiNotice] = await Promise.all([rawPromise, releaseApiPromise]);
-  const bestPrimary = pickNewerNotice(rawNotice, apiNotice);
+  const [releaseNotice, rawNotice] = await Promise.all([releaseApiPromise, rawPromise]);
+  const bestPrimary = pickNewerNotice(releaseNotice, rawNotice);
   if (bestPrimary) return bestPrimary;
 
   // Fallback CDN mirror if GitHub hosts are temporarily slow/unreachable on mobile ISP

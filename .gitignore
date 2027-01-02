@@ -8,3 +8,5 @@ coverage/
 !.env.example
 data/owner-*.json
 data/app-update.json
+APK_DOWNLOAD/app-debug.apk
+.build-outputs/
