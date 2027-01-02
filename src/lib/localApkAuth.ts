@@ -6,8 +6,117 @@ const LS_LOCAL_OWNER_CRED_KEY = 'editsat_local_owner_cred_v1';
 const LS_LOCAL_OWNER_BIO_KEY = 'editsat_local_owner_bio_v1';
 const LS_LOCAL_CODES_KEY = 'editsat_local_codes_v1';
 const LS_LOCAL_CONFIG_KEY = 'editsat_local_app_config_v1';
+const IDB_LOCAL_VAULT_NAME = 'editsat_local_vault_idb_v1';
+const IDB_LOCAL_VAULT_STORE = 'kv';
 const PBKDF2_ITERATIONS = 120_000;
 const LOCAL_TOKEN_PREFIX = 'local_apk_';
+
+function openLocalVaultIdb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_LOCAL_VAULT_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_LOCAL_VAULT_STORE)) {
+          db.createObjectStore(IDB_LOCAL_VAULT_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function vaultIdbGet<T>(key: string): Promise<T | null> {
+  const db = await openLocalVaultIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_LOCAL_VAULT_STORE, 'readonly');
+      const req = tx.objectStore(IDB_LOCAL_VAULT_STORE).get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    } finally {
+      db.close();
+    }
+  });
+}
+
+async function vaultIdbSet(key: string, value: unknown): Promise<void> {
+  const db = await openLocalVaultIdb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_LOCAL_VAULT_STORE, 'readwrite');
+      tx.objectStore(IDB_LOCAL_VAULT_STORE).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    } finally {
+      db.close();
+    }
+  });
+}
+
+async function vaultIdbDelete(key: string): Promise<void> {
+  const db = await openLocalVaultIdb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_LOCAL_VAULT_STORE, 'readwrite');
+      tx.objectStore(IDB_LOCAL_VAULT_STORE).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    } finally {
+      db.close();
+    }
+  });
+}
+
+export async function hydrateLocalOwnerAuth(): Promise<{
+  hasPassword: boolean;
+  bioEnabled: boolean;
+}> {
+  let hasPassword = hasLocalOwnerPassword();
+  if (!hasPassword) {
+    const idbCred = await vaultIdbGet<LocalOwnerCred>(LS_LOCAL_OWNER_CRED_KEY);
+    if (idbCred && typeof idbCred.hashHex === 'string' && idbCred.hashHex.length === 64) {
+      try {
+        localStorage.setItem(LS_LOCAL_OWNER_CRED_KEY, JSON.stringify(idbCred));
+        hasPassword = true;
+      } catch {
+        // ignore
+      }
+    }
+  } else {
+    const current = readLocalOwnerCred();
+    if (current) vaultIdbSet(LS_LOCAL_OWNER_CRED_KEY, current).catch(() => {});
+  }
+
+  let bioEnabled = isLocalOwnerBiometricEnabled();
+  if (!bioEnabled) {
+    const idbBio = await vaultIdbGet<{ enabled?: boolean; createdAt?: string }>(LS_LOCAL_OWNER_BIO_KEY);
+    if (idbBio?.enabled === true) {
+      try {
+        localStorage.setItem(LS_LOCAL_OWNER_BIO_KEY, JSON.stringify(idbBio));
+        bioEnabled = true;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return { hasPassword, bioEnabled };
+}
 
 interface NativeBiometricPluginInterface {
   isAvailable(): Promise<{ available: boolean; code?: number }>;
@@ -157,6 +266,7 @@ export async function setupLocalOwnerPassword(
       createdAt: new Date().toISOString(),
     };
     localStorage.setItem(LS_LOCAL_OWNER_CRED_KEY, JSON.stringify(cred));
+    vaultIdbSet(LS_LOCAL_OWNER_CRED_KEY, cred).catch(() => {});
     return { ok: true, token: createInMemoryLocalToken() };
   } catch {
     return { ok: false, error: 'تعذّر حفظ باسورد المالك على هذا الهاتف.' };
@@ -207,6 +317,7 @@ export async function changeLocalOwnerPassword(
       createdAt: new Date().toISOString(),
     };
     localStorage.setItem(LS_LOCAL_OWNER_CRED_KEY, JSON.stringify(cred));
+    vaultIdbSet(LS_LOCAL_OWNER_CRED_KEY, cred).catch(() => {});
     return { ok: true, token: createInMemoryLocalToken() };
   } catch {
     return { ok: false, error: 'تعذّر تحديث باسورد المالك على هذا الهاتف.' };
@@ -266,10 +377,9 @@ export async function enableLocalOwnerBiometric(): Promise<
     const authRes = await authenticateWithNativeBiometric('تفعيل بصمة المدير');
     if (!authRes.ok) return authRes;
     try {
-      localStorage.setItem(
-        LS_LOCAL_OWNER_BIO_KEY,
-        JSON.stringify({ enabled: true, createdAt: new Date().toISOString() })
-      );
+      const bioRecord = { enabled: true, createdAt: new Date().toISOString() };
+      localStorage.setItem(LS_LOCAL_OWNER_BIO_KEY, JSON.stringify(bioRecord));
+      vaultIdbSet(LS_LOCAL_OWNER_BIO_KEY, bioRecord).catch(() => {});
       return { ok: true };
     } catch {
       return { ok: false, error: 'تعذّر حفظ إعداد البصمة.' };
@@ -285,6 +395,7 @@ export function disableLocalOwnerBiometric(): void {
   } catch {
     // ignore
   }
+  vaultIdbDelete(LS_LOCAL_OWNER_BIO_KEY).catch(() => {});
 }
 
 export async function loginLocalOwnerWithBiometric(): Promise<

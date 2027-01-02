@@ -1,5 +1,11 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { APP_VERSION } from '../lib/appVersion';
+import {
+  getAppUpdateStatus,
+  requestOpenUpdateModal,
+  subscribeAppUpdateStatus,
+  type AppUpdateStatusSnapshot,
+} from '../lib/updateStatusStore';
 import { normalizeTelegramUrl, normalizeWhatsAppUrl } from '../lib/utils';
 
 interface ContactFooterProps {
@@ -32,6 +38,13 @@ export const ContactFooter: React.FC<ContactFooterProps> = ({
   const waUrl = normalizeWhatsAppUrl(whatsappLink);
   const tgUrl = normalizeTelegramUrl(telegramLink);
   const hasLinks = Boolean(waUrl || tgUrl);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatusSnapshot>(() =>
+    getAppUpdateStatus()
+  );
+
+  useEffect(() => {
+    return subscribeAppUpdateStatus(setUpdateStatus);
+  }, []);
 
   return (
     <div className={compact ? 'pt-3 text-center' : 'mt-8 pt-6 pb-4 border-t border-[var(--sat-border)] text-center'}>
@@ -81,9 +94,32 @@ export const ContactFooter: React.FC<ContactFooterProps> = ({
           تطوير: <span className="font-semibold text-[var(--sat-text)]">{developerName}</span>
         </p>
       )}
-      <p dir="ltr" className="mt-1.5 font-mono-data text-[11px] font-semibold text-[var(--sat-text-muted)]">
-        الإصدار v{APP_VERSION}
-      </p>
+      <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[11px] font-semibold text-[var(--sat-text-muted)]">
+        <span dir="ltr" className="font-mono-data">
+          v{APP_VERSION}
+        </span>
+        <span aria-hidden="true">•</span>
+        {updateStatus.hasUpdate ? (
+          <button
+            type="button"
+            onClick={requestOpenUpdateModal}
+            className="font-extrabold text-[var(--sat-primary)] hover:underline cursor-pointer"
+          >
+            {updateStatus.kind === 'release' && updateStatus.latestVersion ? (
+              <>
+                يتوفر تحديث{' '}
+                <span dir="ltr" className="font-mono-data">
+                  v{updateStatus.latestVersion}
+                </span>
+              </>
+            ) : (
+              'يتوفر تحديث جديد'
+            )}
+          </button>
+        ) : (
+          <span>لا يوجد تحديث</span>
+        )}
+      </div>
     </div>
   );
 };

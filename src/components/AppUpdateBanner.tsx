@@ -11,35 +11,22 @@ import {
   normalizeVersion,
 } from '../lib/appVersion';
 import { db } from '../lib/firebase';
+import {
+  setAppUpdateStatus,
+  subscribeOpenUpdateModal,
+} from '../lib/updateStatusStore';
 import type { AppUpdateNotice } from '../types';
 
 declare const __APP_BUILD_ID__: string | undefined;
 
 const VERSION_CHECK_INTERVAL_MS = 2 * 60 * 1000; // Every 2 minutes
 const SW_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Every 5 minutes
-const LS_DISMISSED_UPDATE_KEY = 'editsat_dismissed_update_version_v1';
 const LS_LAST_SEEN_VERSION_KEY = 'editsat_last_seen_app_version_v1';
 const LS_LAST_SEEN_BUILD_ID_KEY = 'editsat_last_seen_build_id_v1';
 
 interface VersionPayload {
   version?: string;
   builtAt?: string;
-}
-
-function readDismissedVersion(): string {
-  try {
-    return localStorage.getItem(LS_DISMISSED_UPDATE_KEY) || '';
-  } catch {
-    return '';
-  }
-}
-
-function saveDismissedVersion(version: string): void {
-  try {
-    localStorage.setItem(LS_DISMISSED_UPDATE_KEY, normalizeVersion(version));
-  } catch {
-    // ignore storage errors
-  }
 }
 
 function readLastSeenVersion(): string {
@@ -158,7 +145,7 @@ export const AppUpdateBanner: React.FC = () => {
   // 1) Owner-broadcast Release / APK Update Notice (Server + Firestore real-time)
   const [serverNotice, setServerNotice] = useState<AppUpdateNotice | null>(null);
   const [firestoreNotice, setFirestoreNotice] = useState<AppUpdateNotice | null>(null);
-  const [dismissedVersion, setDismissedVersion] = useState<string>(() => readDismissedVersion());
+  const [dismissedVersion, setDismissedVersion] = useState<string>('');
 
   // 2) Web PWA Service Worker / Bundle Refresh Banner
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
@@ -325,6 +312,45 @@ export const AppUpdateBanner: React.FC = () => {
     return picked;
   }, [serverNotice, firestoreNotice]);
 
+  // Share live update status with ContactFooter (version + whether an update exists)
+  useEffect(() => {
+    if (activeReleaseNotice) {
+      setAppUpdateStatus({
+        hasUpdate: true,
+        latestVersion: activeReleaseNotice.latestVersion,
+        required: activeReleaseNotice.required,
+        downloadUrl: activeReleaseNotice.downloadUrl,
+        kind: 'release',
+      });
+      return;
+    }
+    if (pwaUpdateAvailable && !isNative) {
+      setAppUpdateStatus({
+        hasUpdate: true,
+        latestVersion: '',
+        required: false,
+        downloadUrl: '',
+        kind: 'web',
+      });
+      return;
+    }
+    setAppUpdateStatus({
+      hasUpdate: false,
+      latestVersion: '',
+      required: false,
+      downloadUrl: '',
+      kind: 'none',
+    });
+  }, [activeReleaseNotice, pwaUpdateAvailable, isNative]);
+
+  // Allow reopening the update prompt manually from the footer status indicator
+  useEffect(() => {
+    return subscribeOpenUpdateModal(() => {
+      setDismissedVersion('');
+      setPwaDismissed(false);
+    });
+  }, []);
+
   const showReleaseModal = Boolean(
     activeReleaseNotice &&
       (activeReleaseNotice.required || dismissedVersion !== activeReleaseNotice.latestVersion)
@@ -335,7 +361,6 @@ export const AppUpdateBanner: React.FC = () => {
     if (!showReleaseModal || !activeReleaseNotice) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !activeReleaseNotice.required) {
-        saveDismissedVersion(activeReleaseNotice.latestVersion);
         setDismissedVersion(activeReleaseNotice.latestVersion);
       }
     };
@@ -345,7 +370,6 @@ export const AppUpdateBanner: React.FC = () => {
 
   const handleDismissOptional = () => {
     if (!activeReleaseNotice || activeReleaseNotice.required) return;
-    saveDismissedVersion(activeReleaseNotice.latestVersion);
     setDismissedVersion(activeReleaseNotice.latestVersion);
   };
 
@@ -372,10 +396,6 @@ export const AppUpdateBanner: React.FC = () => {
   };
 
   if (showReleaseModal && activeReleaseNotice) {
-    const changelogLines = activeReleaseNotice.changelog
-      .split('\n')
-      .map((l) => l.replace(/^[-•*]\s*/, '').trim())
-      .filter(Boolean);
     const hasDownloadLink = Boolean(
       activeReleaseNotice.downloadUrl && isSafeHttpUrl(activeReleaseNotice.downloadUrl)
     );
@@ -415,7 +435,7 @@ export const AppUpdateBanner: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <div className="text-[11px] font-bold opacity-90">
-                  {activeReleaseNotice.required ? 'تحديث إجباري للمتابعة' : 'تحديث اختياري جديد'}
+                  {activeReleaseNotice.required ? 'تحديث إجباري' : 'تحديث جديد'}
                 </div>
                 <h2 id="app-update-modal-title" className="text-base sm:text-lg font-extrabold leading-snug mt-0.5">
                   {activeReleaseNotice.title}
@@ -451,19 +471,6 @@ export const AppUpdateBanner: React.FC = () => {
               </div>
             </div>
 
-            {/* Changelog */}
-            {changelogLines.length > 0 && (
-              <div className="rounded-2xl border border-[var(--sat-border)] bg-[var(--sat-surface-muted)]/60 p-3.5">
-                <ul className="space-y-1.5 text-sm leading-relaxed text-[var(--sat-text)] max-h-40 overflow-y-auto pr-1">
-                  {changelogLines.map((line, idx) => (
-                    <li key={idx} className="flex items-start gap-2">
-                      <span className="mt-2 h-1.5 w-1.5 rounded-full bg-[var(--sat-primary)] shrink-0" />
-                      <span>{line}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
 
             {/* Action Buttons */}
             <div className="flex items-center gap-2.5 pt-1">

@@ -17,6 +17,7 @@ import {
 } from '../lib/apiBridge';
 import {
   hasLocalOwnerPassword,
+  hydrateLocalOwnerAuth,
   isLocalOwnerBiometricEnabled,
   isNativeBiometricAvailable,
   isStandaloneApkMode,
@@ -115,6 +116,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         })
         .catch(() => {});
       setOwnerPasskeyRegistered(isLocalOwnerBiometricEnabled());
+      hydrateLocalOwnerAuth()
+        .then(({ hasPassword, bioEnabled }) => {
+          setOwnerPasskeyRegistered(bioEnabled);
+          setOwnerStatus((prev) => (prev === 'loading' ? (hasPassword ? 'ready' : 'unset') : hasPassword ? 'ready' : prev));
+        })
+        .catch(() => {});
     } else {
       fetch('/api/owner/passkey-status', { credentials: 'include' })
         .then((r) => r.json())
