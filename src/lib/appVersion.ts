@@ -1,5 +1,24 @@
-export const APP_VERSION = '1.0.4';
-export const APP_VERSION_CODE = 5;
+export const APP_VERSION = '1.0.5';
+
+const envVersionCode = Number.parseInt(
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_VERSION_CODE
+    ? String(import.meta.env.VITE_APP_VERSION_CODE)
+    : '',
+  10
+);
+
+export const APP_VERSION_CODE =
+  Number.isFinite(envVersionCode) && envVersionCode > 0 ? envVersionCode : 6;
+
+const envBuildNumber =
+  typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_BUILD_NUMBER
+    ? String(import.meta.env.VITE_APP_BUILD_NUMBER).trim()
+    : '';
+
+export const APP_BUILD_NUMBER =
+  /^\d+$/.test(envBuildNumber) && Number.parseInt(envBuildNumber, 10) > 0
+    ? Number.parseInt(envBuildNumber, 10)
+    : 0;
 
 /**
  * Strips leading "v"/"V" and whitespace from a version string.

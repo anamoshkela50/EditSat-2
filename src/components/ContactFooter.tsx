@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { APP_VERSION } from '../lib/appVersion';
 import {
   getAppUpdateStatus,
+  requestCheckForUpdates,
   requestOpenUpdateModal,
   subscribeAppUpdateStatus,
   type AppUpdateStatusSnapshot,
@@ -117,7 +118,14 @@ export const ContactFooter: React.FC<ContactFooterProps> = ({
             )}
           </button>
         ) : (
-          <span>لا يوجد تحديث</span>
+          <button
+            type="button"
+            onClick={requestCheckForUpdates}
+            disabled={updateStatus.checking}
+            className="hover:text-[var(--sat-primary)] transition cursor-pointer disabled:opacity-60"
+          >
+            {updateStatus.checking ? 'جارٍ الفحص...' : 'لا يوجد تحديث'}
+          </button>
         )}
       </div>
     </div>

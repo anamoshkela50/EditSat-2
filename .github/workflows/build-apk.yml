@@ -51,9 +51,29 @@ jobs:
               ;;
           esac
 
+      - name: Compute auto-incrementing build version code
+        shell: bash
+        run: |
+          APP_VER=$(grep -oE "APP_VERSION\s*=\s*'[^']+'" src/lib/appVersion.ts | head -n1 | sed -E "s/.*'([^']+)'.*/\1/")
+          BASE_VC=$(grep -oE "versionCode\s+[0-9]+" android/app/build.gradle | head -n1 | awk '{print $2}')
+          RUN_VC="${GITHUB_RUN_NUMBER:-0}"
+          if [ -z "$APP_VER" ]; then APP_VER="1.0.5"; fi
+          if [ -z "$BASE_VC" ]; then BASE_VC="6"; fi
+          if [ "$RUN_VC" -gt "$BASE_VC" ]; then
+            APP_VC="$RUN_VC"
+          else
+            APP_VC="$BASE_VC"
+          fi
+          echo "APP_VER=${APP_VER}" >> "$GITHUB_ENV"
+          echo "APP_VC=${APP_VC}" >> "$GITHUB_ENV"
+          echo "APP_BUILD_NUM=${RUN_VC}" >> "$GITHUB_ENV"
+          echo "Using APP_VER=${APP_VER}, APP_VC=${APP_VC}, BUILD_ID=${RUN_VC}"
+
       - name: Build web assets
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_APP_VERSION_CODE: ${{ env.APP_VC }}
+          VITE_APP_BUILD_NUMBER: ${{ env.APP_BUILD_NUM }}
         run: npx vite build
 
       - name: Set up JDK 21
@@ -85,6 +105,13 @@ jobs:
             npx cap add android
           fi
 
+      - name: Stamp Android versionCode and versionName
+        shell: bash
+        run: |
+          sed -i -E "s/versionCode[[:space:]]+[0-9]+/versionCode ${APP_VC}/" android/app/build.gradle
+          sed -i -E "s/versionName[[:space:]]+\"[^\"]+\"/versionName \"${APP_VER}\"/" android/app/build.gradle
+          grep -E "versionCode|versionName" android/app/build.gradle | head -n 4
+
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
@@ -111,14 +138,9 @@ jobs:
           mkdir -p .build-outputs APK_DOWNLOAD
           cp "$APK_SRC" .build-outputs/app-debug.apk
           cp "$APK_SRC" APK_DOWNLOAD/app-debug.apk
-          APP_VER=$(grep -oE "APP_VERSION\s*=\s*'[^']+'" src/lib/appVersion.ts | head -n1 | sed -E "s/.*'([^']+)'.*/\1/")
-          APP_VC=$(grep -oE "versionCode\s+[0-9]+" android/app/build.gradle | head -n1 | awk '{print $2}')
-          if [ -z "$APP_VER" ]; then APP_VER="1.0.3"; fi
-          if [ -z "$APP_VC" ]; then APP_VC="4"; fi
           PUB_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           RELEASE_DL="https://github.com/${GITHUB_REPOSITORY}/releases/download/latest/app-debug.apk"
-          APP_VER="$APP_VER" APP_VC="$APP_VC" BUILD_ID="$GITHUB_RUN_NUMBER" RELEASE_DL="$RELEASE_DL" PUB_AT="$PUB_AT" python3 -c "import json, os; data = {'version': os.environ['APP_VER'], 'versionCode': int(os.environ['APP_VC']), 'buildId': os.environ['BUILD_ID'], 'downloadUrl': os.environ['RELEASE_DL'], 'publishedAt': os.environ['PUB_AT']}; open('APK_DOWNLOAD/update.json', 'w', encoding='utf-8').write(json.dumps(data, indent=2) + '\n')"
-          echo "APP_VER=${APP_VER}" >> "$GITHUB_ENV"
+          APP_VER="$APP_VER" APP_VC="$APP_VC" BUILD_ID="$APP_BUILD_NUM" RELEASE_DL="$RELEASE_DL" PUB_AT="$PUB_AT" python3 -c "import json, os; data = {'version': os.environ['APP_VER'], 'versionCode': int(os.environ['APP_VC']), 'buildId': os.environ['BUILD_ID'], 'downloadUrl': os.environ['RELEASE_DL'], 'publishedAt': os.environ['PUB_AT']}; open('APK_DOWNLOAD/update.json', 'w', encoding='utf-8').write(json.dumps(data, indent=2) + '\n')"
           echo "Generated APK_DOWNLOAD/update.json:"
           cat APK_DOWNLOAD/update.json
           ls -lh .build-outputs/app-debug.apk APK_DOWNLOAD/app-debug.apk

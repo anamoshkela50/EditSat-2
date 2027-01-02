@@ -12,6 +12,7 @@ interface ExternalLinkPluginInterface {
 const ExternalLinkPlugin = registerPlugin<ExternalLinkPluginInterface>('ExternalLink');
 import { isStandaloneApkMode } from '../lib/localApkAuth';
 import {
+  APP_BUILD_NUMBER,
   APP_VERSION,
   APP_VERSION_CODE,
   compareVersions,
@@ -21,6 +22,7 @@ import {
 import { db } from '../lib/firebase';
 import {
   setAppUpdateStatus,
+  subscribeCheckForUpdates,
   subscribeOpenUpdateModal,
 } from '../lib/updateStatusStore';
 import type { AppUpdateNotice } from '../types';
@@ -29,11 +31,13 @@ declare const __APP_BUILD_ID__: string | undefined;
 
 const GITHUB_REPO = 'anamoshkela50/EditSat-2';
 const GITHUB_UPDATE_JSON_URL = `https://raw.githubusercontent.com/${GITHUB_REPO}/main/APK_DOWNLOAD/update.json`;
+const GITHUB_JSDELIVR_UPDATE_URL = `https://cdn.jsdelivr.net/gh/${GITHUB_REPO}@main/APK_DOWNLOAD/update.json`;
 const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const GITHUB_DEFAULT_APK_URL = `https://github.com/${GITHUB_REPO}/releases/download/latest/app-debug.apk`;
 
-const VERSION_CHECK_INTERVAL_MS = 2 * 60 * 1000; // Every 2 minutes
+const VERSION_CHECK_INTERVAL_MS = 90 * 1000; // Every 90 seconds
 const SW_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Every 5 minutes
+const FETCH_TIMEOUT_MS = 6500;
 const LS_LAST_SEEN_VERSION_KEY = 'editsat_last_seen_app_version_v1';
 const LS_LAST_SEEN_BUILD_ID_KEY = 'editsat_last_seen_build_id_v1';
 
@@ -44,6 +48,7 @@ interface VersionPayload {
 
 interface RemoteNoticeWithCode extends AppUpdateNotice {
   versionCode?: number;
+  buildId?: number;
 }
 
 function readLastSeenVersion(): string {
@@ -102,13 +107,37 @@ function parseNoticePayload(raw: unknown): AppUpdateNotice | null {
   };
 }
 
-function pickNewerNotice(a: AppUpdateNotice | null, b: AppUpdateNotice | null): AppUpdateNotice | null {
+function parsePositiveInt(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return Math.floor(value);
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number.parseInt(value.trim(), 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function getNoticeBuildKey(notice: RemoteNoticeWithCode): string {
+  return `${notice.latestVersion}#${notice.versionCode ?? 0}#${notice.buildId ?? 0}`;
+}
+
+function pickNewerNotice(
+  a: RemoteNoticeWithCode | null,
+  b: RemoteNoticeWithCode | null
+): RemoteNoticeWithCode | null {
   const validA = a && a.enabled ? a : null;
   const validB = b && b.enabled ? b : null;
   if (validA && validB) {
     const cmp = compareVersions(validA.latestVersion, validB.latestVersion);
     if (cmp > 0) return validA;
     if (cmp < 0) return validB;
+    const vcA = validA.versionCode ?? 0;
+    const vcB = validB.versionCode ?? 0;
+    if (vcA !== vcB) return vcA > vcB ? validA : validB;
+    const bidA = validA.buildId ?? 0;
+    const bidB = validB.buildId ?? 0;
+    if (bidA !== bidB) return bidA > bidB ? validA : validB;
     const tA = Date.parse(validA.publishedAt || '') || 0;
     const tB = Date.parse(validB.publishedAt || '') || 0;
     return tA >= tB ? validA : validB;
@@ -116,55 +145,66 @@ function pickNewerNotice(a: AppUpdateNotice | null, b: AppUpdateNotice | null): 
   return validA || validB || null;
 }
 
+async function fetchWithTimeout(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function parseUpdateJsonPayload(raw: unknown): RemoteNoticeWithCode | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const version = typeof obj.version === 'string' ? normalizeVersion(obj.version) : '';
+  if (!version) return null;
+  const versionCode = parsePositiveInt(obj.versionCode);
+  const buildId = parsePositiveInt(obj.buildId);
+  const dl =
+    typeof obj.downloadUrl === 'string' && isSafeHttpUrl(obj.downloadUrl)
+      ? obj.downloadUrl.trim()
+      : GITHUB_DEFAULT_APK_URL;
+  return {
+    enabled: true,
+    latestVersion: version,
+    versionCode,
+    buildId,
+    title: 'تحديث جديد متاح',
+    changelog: '',
+    downloadUrl: dl,
+    required: Boolean(obj.required),
+    publishedAt: typeof obj.publishedAt === 'string' ? obj.publishedAt : '',
+  };
+}
+
 async function fetchGitHubAppUpdate(): Promise<RemoteNoticeWithCode | null> {
   const ts = Date.now();
-  // 1) Primary: raw GitHub APK_DOWNLOAD/update.json (CORS *, zero rate limits)
-  try {
-    const resp = await fetch(`${GITHUB_UPDATE_JSON_URL}?t=${ts}`, {
-      method: 'GET',
-      cache: 'no-store',
-    });
-    if (resp.ok) {
-      const raw = (await resp.json()) as Record<string, unknown>;
-      const version =
-        typeof raw?.version === 'string' ? normalizeVersion(raw.version) : '';
-      const versionCode =
-        typeof raw?.versionCode === 'number' && Number.isFinite(raw.versionCode)
-          ? raw.versionCode
-          : undefined;
-      const dl =
-        typeof raw?.downloadUrl === 'string' && isSafeHttpUrl(raw.downloadUrl)
-          ? raw.downloadUrl.trim()
-          : GITHUB_DEFAULT_APK_URL;
-      if (version) {
-        return {
-          enabled: true,
-          latestVersion: version,
-          versionCode,
-          title: 'تحديث جديد متاح',
-          changelog: '',
-          downloadUrl: dl,
-          required: Boolean(raw?.required),
-          publishedAt: typeof raw?.publishedAt === 'string' ? raw.publishedAt : '',
-        };
-      }
+  // Query raw GitHub + Releases API in parallel (no custom headers to avoid CORS preflight)
+  const rawPromise = (async (): Promise<RemoteNoticeWithCode | null> => {
+    try {
+      const resp = await fetchWithTimeout(`${GITHUB_UPDATE_JSON_URL}?t=${ts}`);
+      if (!resp.ok) return null;
+      return parseUpdateJsonPayload(await resp.json());
+    } catch {
+      return null;
     }
-  } catch {
-    // Fall through to GitHub Releases API
-  }
+  })();
 
-  // 2) Fallback: public GitHub Releases API (CORS *)
-  try {
-    const resp = await fetch(`${GITHUB_LATEST_RELEASE_API}?t=${ts}`, {
-      method: 'GET',
-      cache: 'no-store',
-    });
-    if (resp.ok) {
+  const releaseApiPromise = (async (): Promise<RemoteNoticeWithCode | null> => {
+    try {
+      const resp = await fetchWithTimeout(`${GITHUB_LATEST_RELEASE_API}?t=${ts}`);
+      if (!resp.ok) return null;
       const rel = (await resp.json()) as {
         name?: string;
         tag_name?: string;
         published_at?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string }>;
+        assets?: Array<{ name?: string; browser_download_url?: string; updated_at?: string }>;
       };
       const matchSource = `${rel.name || ''} ${rel.tag_name || ''}`;
       const m = matchSource.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
@@ -176,17 +216,30 @@ async function fetchGitHubAppUpdate(): Promise<RemoteNoticeWithCode | null> {
         apkAsset?.browser_download_url && isSafeHttpUrl(apkAsset.browser_download_url)
           ? apkAsset.browser_download_url
           : GITHUB_DEFAULT_APK_URL;
-      if (version) {
-        return {
-          enabled: true,
-          latestVersion: version,
-          title: 'تحديث جديد متاح',
-          changelog: '',
-          downloadUrl: dl,
-          required: false,
-          publishedAt: rel.published_at || '',
-        };
-      }
+      if (!version) return null;
+      return {
+        enabled: true,
+        latestVersion: version,
+        title: 'تحديث جديد متاح',
+        changelog: '',
+        downloadUrl: dl,
+        required: false,
+        publishedAt: apkAsset?.updated_at || rel.published_at || '',
+      };
+    } catch {
+      return null;
+    }
+  })();
+
+  const [rawNotice, apiNotice] = await Promise.all([rawPromise, releaseApiPromise]);
+  const bestPrimary = pickNewerNotice(rawNotice, apiNotice);
+  if (bestPrimary) return bestPrimary;
+
+  // Fallback CDN mirror if GitHub hosts are temporarily slow/unreachable on mobile ISP
+  try {
+    const resp = await fetchWithTimeout(`${GITHUB_JSDELIVR_UPDATE_URL}?t=${ts}`);
+    if (resp.ok) {
+      return parseUpdateJsonPayload(await resp.json());
     }
   } catch {
     // Ignore offline errors cleanly
@@ -242,7 +295,8 @@ export const AppUpdateBanner: React.FC = () => {
   const [githubNotice, setGithubNotice] = useState<RemoteNoticeWithCode | null>(null);
   const [serverNotice, setServerNotice] = useState<AppUpdateNotice | null>(null);
   const [firestoreNotice, setFirestoreNotice] = useState<AppUpdateNotice | null>(null);
-  const [dismissedVersion, setDismissedVersion] = useState<string>('');
+  const [dismissedKey, setDismissedKey] = useState<string>('');
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
 
   // 2) Web PWA Service Worker / Bundle Refresh Banner
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
@@ -269,27 +323,35 @@ export const AppUpdateBanner: React.FC = () => {
     setPwaUpdateAvailable(true);
   }, [isNative]);
 
-  const checkAllUpdates = useCallback(async () => {
-    const [ghNotice, srvNotice] = await Promise.all([
-      fetchGitHubAppUpdate(),
-      fetchServerAppUpdate(),
-    ]);
-    if (isMountedRef.current && ghNotice) {
-      setGithubNotice(ghNotice);
+  const checkAllUpdates = useCallback(async (isManual = false) => {
+    if (isManual && isMountedRef.current) {
+      setCheckingUpdates(true);
     }
-    if (isMountedRef.current && srvNotice) {
-      setServerNotice(srvNotice);
-    }
-
-    if (!isNative) {
-      const remoteBuild = await fetchRemoteBuildVersion();
-      if (!remoteBuild || !isMountedRef.current) return;
-      if (!initialVersionRef.current) {
-        initialVersionRef.current = remoteBuild;
-        return;
+    try {
+      const [ghNotice, srvNotice] = await Promise.all([
+        fetchGitHubAppUpdate(),
+        fetchServerAppUpdate(),
+      ]);
+      if (isMountedRef.current && ghNotice) {
+        setGithubNotice(ghNotice);
       }
-      if (remoteBuild !== initialVersionRef.current) {
-        triggerPwaBanner(remoteBuild);
+      if (isMountedRef.current && srvNotice) {
+        setServerNotice(srvNotice);
+      }
+
+      if (!isNative) {
+        const remoteBuild = await fetchRemoteBuildVersion();
+        if (remoteBuild && isMountedRef.current) {
+          if (!initialVersionRef.current) {
+            initialVersionRef.current = remoteBuild;
+          } else if (remoteBuild !== initialVersionRef.current) {
+            triggerPwaBanner(remoteBuild);
+          }
+        }
+      }
+    } finally {
+      if (isManual && isMountedRef.current) {
+        setCheckingUpdates(false);
       }
     }
   }, [isNative, triggerPwaBanner]);
@@ -382,21 +444,25 @@ export const AppUpdateBanner: React.FC = () => {
 
     // Immediate startup check (works on APK launch & web open)
     const startupTimer = window.setTimeout(() => {
-      void checkAllUpdates();
-    }, 1200);
+      void checkAllUpdates(false);
+    }, 400);
 
     const interval = window.setInterval(() => {
-      void checkAllUpdates();
+      void checkAllUpdates(false);
     }, VERSION_CHECK_INTERVAL_MS);
 
     const handleVisibilityOrOnline = () => {
       if (document.visibilityState === 'visible') {
-        void checkAllUpdates();
+        void checkAllUpdates(false);
       }
+    };
+    const handleFocus = () => {
+      void checkAllUpdates(false);
     };
 
     document.addEventListener('visibilitychange', handleVisibilityOrOnline);
     window.addEventListener('online', handleVisibilityOrOnline);
+    window.addEventListener('focus', handleFocus);
 
     return () => {
       isMountedRef.current = false;
@@ -405,19 +471,32 @@ export const AppUpdateBanner: React.FC = () => {
       if (swInterval !== undefined) window.clearInterval(swInterval);
       document.removeEventListener('visibilitychange', handleVisibilityOrOnline);
       window.removeEventListener('online', handleVisibilityOrOnline);
+      window.removeEventListener('focus', handleFocus);
     };
   }, [checkAllUpdates, isNative, triggerPwaBanner]);
 
-  const activeReleaseNotice = useMemo(() => {
+  const activeReleaseNotice = useMemo<RemoteNoticeWithCode | null>(() => {
     const pickedA = pickNewerNotice(serverNotice, firestoreNotice);
-    const picked = pickNewerNotice(pickedA, githubNotice) as RemoteNoticeWithCode | null;
+    const picked = pickNewerNotice(pickedA, githubNotice);
     if (!picked || !picked.enabled) return null;
-    const isNewerVersion = compareVersions(picked.latestVersion, APP_VERSION) > 0;
+    const versionCmp = compareVersions(picked.latestVersion, APP_VERSION);
+    const isNewerVersion = versionCmp > 0;
+    const isSameVersion = versionCmp === 0;
+    // Never treat an older version string as an update on a newer installed/web build
     const isNewerCode =
-      typeof picked.versionCode === 'number' && picked.versionCode > APP_VERSION_CODE;
-    if (!isNewerVersion && !isNewerCode) return null;
+      isNative &&
+      isSameVersion &&
+      typeof picked.versionCode === 'number' &&
+      picked.versionCode > APP_VERSION_CODE;
+    const isNewerBuild =
+      isNative &&
+      isSameVersion &&
+      APP_BUILD_NUMBER > 0 &&
+      typeof picked.buildId === 'number' &&
+      picked.buildId > APP_BUILD_NUMBER;
+    if (!isNewerVersion && !isNewerCode && !isNewerBuild) return null;
     return picked;
-  }, [serverNotice, firestoreNotice, githubNotice]);
+  }, [serverNotice, firestoreNotice, githubNotice, isNative]);
 
   // Share live update status with ContactFooter (version + whether an update exists)
   useEffect(() => {
@@ -428,6 +507,7 @@ export const AppUpdateBanner: React.FC = () => {
         required: activeReleaseNotice.required,
         downloadUrl: activeReleaseNotice.downloadUrl,
         kind: 'release',
+        checking: checkingUpdates,
       });
       return;
     }
@@ -438,6 +518,7 @@ export const AppUpdateBanner: React.FC = () => {
         required: false,
         downloadUrl: '',
         kind: 'web',
+        checking: checkingUpdates,
       });
       return;
     }
@@ -447,20 +528,31 @@ export const AppUpdateBanner: React.FC = () => {
       required: false,
       downloadUrl: '',
       kind: 'none',
+      checking: checkingUpdates,
     });
-  }, [activeReleaseNotice, pwaUpdateAvailable, isNative]);
+  }, [activeReleaseNotice, pwaUpdateAvailable, isNative, checkingUpdates]);
 
-  // Allow reopening the update prompt manually from the footer status indicator
+  // Allow reopening the update prompt or running an immediate check from the footer
   useEffect(() => {
-    return subscribeOpenUpdateModal(() => {
-      setDismissedVersion('');
+    const unsubOpen = subscribeOpenUpdateModal(() => {
+      setDismissedKey('');
       setPwaDismissed(false);
     });
-  }, []);
+    const unsubCheck = subscribeCheckForUpdates(() => {
+      setDismissedKey('');
+      setPwaDismissed(false);
+      void checkAllUpdates(true);
+    });
+    return () => {
+      unsubOpen();
+      unsubCheck();
+    };
+  }, [checkAllUpdates]);
 
+  const activeBuildKey = activeReleaseNotice ? getNoticeBuildKey(activeReleaseNotice) : '';
   const showReleaseModal = Boolean(
     activeReleaseNotice &&
-      (activeReleaseNotice.required || dismissedVersion !== activeReleaseNotice.latestVersion)
+      (activeReleaseNotice.required || dismissedKey !== activeBuildKey)
   );
 
   // Block Escape key when mandatory update is active
@@ -468,7 +560,7 @@ export const AppUpdateBanner: React.FC = () => {
     if (!showReleaseModal || !activeReleaseNotice) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !activeReleaseNotice.required) {
-        setDismissedVersion(activeReleaseNotice.latestVersion);
+        setDismissedKey(getNoticeBuildKey(activeReleaseNotice));
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -477,7 +569,7 @@ export const AppUpdateBanner: React.FC = () => {
 
   const handleDismissOptional = () => {
     if (!activeReleaseNotice || activeReleaseNotice.required) return;
-    setDismissedVersion(activeReleaseNotice.latestVersion);
+    setDismissedKey(getNoticeBuildKey(activeReleaseNotice));
   };
 
   const handleApplyWebRefresh = async () => {

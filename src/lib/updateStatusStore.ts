@@ -4,6 +4,7 @@ export interface AppUpdateStatusSnapshot {
   required: boolean;
   downloadUrl: string;
   kind: 'none' | 'release' | 'web';
+  checking?: boolean;
 }
 
 const DEFAULT_SNAPSHOT: AppUpdateStatusSnapshot = {
@@ -12,27 +13,31 @@ const DEFAULT_SNAPSHOT: AppUpdateStatusSnapshot = {
   required: false,
   downloadUrl: '',
   kind: 'none',
+  checking: false,
 };
 
 let currentStatus: AppUpdateStatusSnapshot = DEFAULT_SNAPSHOT;
 const statusListeners = new Set<(snapshot: AppUpdateStatusSnapshot) => void>();
 const openModalListeners = new Set<() => void>();
+const checkNowListeners = new Set<() => void>();
 
 export function getAppUpdateStatus(): AppUpdateStatusSnapshot {
   return currentStatus;
 }
 
 export function setAppUpdateStatus(next: AppUpdateStatusSnapshot): void {
+  const checking = Boolean(next.checking);
   if (
     currentStatus.hasUpdate === next.hasUpdate &&
     currentStatus.latestVersion === next.latestVersion &&
     currentStatus.required === next.required &&
     currentStatus.downloadUrl === next.downloadUrl &&
-    currentStatus.kind === next.kind
+    currentStatus.kind === next.kind &&
+    Boolean(currentStatus.checking) === checking
   ) {
     return;
   }
-  currentStatus = next;
+  currentStatus = { ...next, checking };
   for (const listener of statusListeners) {
     try {
       listener(currentStatus);
@@ -65,5 +70,22 @@ export function subscribeOpenUpdateModal(listener: () => void): () => void {
   openModalListeners.add(listener);
   return () => {
     openModalListeners.delete(listener);
+  };
+}
+
+export function requestCheckForUpdates(): void {
+  for (const listener of checkNowListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener error
+    }
+  }
+}
+
+export function subscribeCheckForUpdates(listener: () => void): () => void {
+  checkNowListeners.add(listener);
+  return () => {
+    checkNowListeners.delete(listener);
   };
 }
