@@ -1,4 +1,12 @@
 import type { AccessCodeRecord, AuthSession } from '../types';
+import { isNativeCapacitorRuntime } from './apiBridge';
+import {
+  authenticateWithNativeBiometric,
+  enableLocalOwnerBiometric,
+  isNativeBiometricAvailable,
+  isStandaloneApkMode,
+  loginLocalOwnerWithBiometric,
+} from './localApkAuth';
 import { getOrCreateDeviceId, sha256Hex } from './utils';
 
 const IDB_NAME = 'satnexus_device_auth_v1';
@@ -309,6 +317,9 @@ function base64UrlToBytes(b64u: string): Uint8Array<ArrayBuffer> {
 }
 
 export async function isBiometricSupported(): Promise<boolean> {
+  if (isNativeCapacitorRuntime()) {
+    return isNativeBiometricAvailable();
+  }
   try {
     if (
       typeof window === 'undefined' ||
@@ -391,6 +402,34 @@ export async function registerPhoneBiometric(params: {
   userLabel: string;
   appName: string;
 }): Promise<{ ok: true; meta: LocalPasskeyMeta } | { ok: false; error: string }> {
+  if (isNativeCapacitorRuntime()) {
+    const available = await isNativeBiometricAvailable();
+    if (!available) {
+      return { ok: false, error: 'أضف بصمة أو قفل شاشة في إعدادات الهاتف أولاً.' };
+    }
+    const authRes = await authenticateWithNativeBiometric(
+      'تفعيل الدخول بالبصمة',
+      params.userLabel || ''
+    );
+    if (!authRes.ok) {
+      return authRes;
+    }
+    const idBytes = new Uint8Array(16);
+    crypto.getRandomValues(idBytes);
+    let hex = '';
+    for (let i = 0; i < idBytes.length; i++) {
+      hex += idBytes[i].toString(16).padStart(2, '0');
+    }
+    const meta: LocalPasskeyMeta = {
+      credId: `native_bio_${hex}`,
+      codeHash: params.codeHash,
+      label: 'بصمة الهاتف',
+      createdAt: new Date().toISOString(),
+    };
+    saveLocalPasskeyMeta(meta);
+    return { ok: true, meta };
+  }
+
   const supported = await isBiometricSupported();
   if (!supported) {
     return { ok: false, error: 'هاتفك أو المتصفح الحالي لا يدعم مستشعر البصمة أو قفل الشاشة.' };
@@ -450,6 +489,18 @@ export async function registerPhoneBiometric(params: {
 export async function authenticateWithPhoneBiometric(
   meta: LocalPasskeyMeta
 ): Promise<{ ok: true; credId: string } | { ok: false; error: string }> {
+  if (isNativeCapacitorRuntime()) {
+    const available = await isNativeBiometricAvailable();
+    if (!available) {
+      return { ok: false, error: 'أضف بصمة أو قفل شاشة في إعدادات الهاتف أولاً.' };
+    }
+    const authRes = await authenticateWithNativeBiometric('الدخول بالبصمة');
+    if (!authRes.ok) {
+      return authRes;
+    }
+    return { ok: true, credId: meta.credId };
+  }
+
   const supported = await isBiometricSupported();
   if (!supported) {
     return { ok: false, error: 'هاتفك أو المتصفح الحالي لا يدعم الدخول بالبصمة.' };
@@ -492,6 +543,9 @@ export async function registerOwnerPasskey(
   appName: string,
   ownerToken?: string | null
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (isStandaloneApkMode()) {
+    return enableLocalOwnerBiometric();
+  }
   const supported = await isBiometricSupported();
   if (!supported) {
     return { ok: false, error: 'هاتفك أو المتصفح الحالي لا يدعم مستشعر البصمة أو قفل الشاشة.' };
@@ -577,6 +631,9 @@ export async function registerOwnerPasskey(
 export async function loginOwnerWithPasskey(): Promise<
   { ok: true; token: string } | { ok: false; error: string }
 > {
+  if (isStandaloneApkMode()) {
+    return loginLocalOwnerWithBiometric();
+  }
   const supported = await isBiometricSupported();
   if (!supported) {
     return { ok: false, error: 'هاتفك أو المتصفح الحالي لا يدعم الدخول بالبصمة.' };

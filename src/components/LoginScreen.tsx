@@ -470,11 +470,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       return;
     }
     if (!passkeyMeta) {
-      setError('ادخل بالكود أولاً لتفعيل البصمة.');
+      setError('ادخل بالكود أو افتح دخول المالك لتفعيل البصمة أولاً.');
       return;
     }
     if (!bioSupported) {
-      setError('البصمة غير مدعومة في هذا المتصفح.');
+      setError('أضف بصمة أو قفل شاشة في إعدادات الهاتف أولاً.');
       return;
     }
     setBioLoading(true);

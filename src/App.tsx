@@ -547,7 +547,7 @@ export default function App() {
         };
         setSession(nextSession);
         savePersistentSession(nextSession);
-        if (!ownerTokenRef.current) {
+        if (!isStandaloneApkMode() && !ownerTokenRef.current) {
           user
             .getIdToken()
             .then((idToken) =>
