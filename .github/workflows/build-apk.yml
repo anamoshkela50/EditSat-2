@@ -146,18 +146,26 @@ jobs:
           fi
           keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | head -n 6 || true
 
-      - name: Build real debug APK
+      - name: Build signed non-debuggable APK
         working-directory: android
+        env:
+          EDITSAT_KEYSTORE_PATH: ${{ github.workspace }}/.signing-keystore.jks
+          EDITSAT_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS || 'android' }}
+          EDITSAT_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'androiddebugkey' }}
+          EDITSAT_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS || 'android' }}
         run: |
+          trap 'rm -f "$EDITSAT_KEYSTORE_PATH"' EXIT
+          cp ~/.android/debug.keystore "$EDITSAT_KEYSTORE_PATH"
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Verify APK and prepare download folders
         shell: bash
         run: |
-          APK_SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK_SRC" ]; then
-            echo "ERROR: Real APK was not generated at $APK_SRC"
+            echo "ERROR: Signed APK was not generated at $APK_SRC"
+            ls -la android/app/build/outputs/apk/release/ || true
             exit 1
           fi
           APK_SIZE=$(stat -c%s "$APK_SRC")
