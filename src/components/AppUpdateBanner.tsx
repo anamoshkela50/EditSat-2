@@ -55,9 +55,11 @@ const GITHUB_JSDELIVR_UPDATE_URL = `https://cdn.jsdelivr.net/gh/${GITHUB_REPO}@m
 const GITHUB_LATEST_RELEASE_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const GITHUB_DEFAULT_APK_URL = `https://github.com/${GITHUB_REPO}/releases/download/latest/app-debug.apk`;
 
-const VERSION_CHECK_INTERVAL_MS = 60 * 1000; // Every 60 seconds
+const VERSION_CHECK_INTERVAL_MS = 90 * 1000; // Every 90 seconds
+const RELEASE_API_COOLDOWN_MS = 3 * 60 * 1000; // Throttle api.github.com (60 req/hr limit)
 const SW_CHECK_INTERVAL_MS = 5 * 60 * 1000; // Every 5 minutes
 const FETCH_TIMEOUT_MS = 6500;
+let lastReleaseApiAttemptAt = 0;
 const LS_LAST_SEEN_VERSION_KEY = 'editsat_last_seen_app_version_v1';
 const LS_LAST_SEEN_BUILD_ID_KEY = 'editsat_last_seen_build_id_v1';
 
@@ -203,9 +205,9 @@ function parseUpdateJsonPayload(raw: unknown): RemoteNoticeWithCode | null {
   };
 }
 
-async function fetchGitHubAppUpdate(): Promise<RemoteNoticeWithCode | null> {
+async function fetchGitHubAppUpdate(forceReleaseApi = false): Promise<RemoteNoticeWithCode | null> {
   const ts = Date.now();
-  // Query raw GitHub + Releases API in parallel (no custom headers to avoid CORS preflight)
+  // Query rate-limit-free raw GitHub update.json on every check (no custom headers to avoid CORS preflight)
   const rawPromise = (async (): Promise<RemoteNoticeWithCode | null> => {
     try {
       const resp = await fetchWithTimeout(`${GITHUB_UPDATE_JSON_URL}?t=${ts}`);
@@ -216,65 +218,71 @@ async function fetchGitHubAppUpdate(): Promise<RemoteNoticeWithCode | null> {
     }
   })();
 
-  const releaseApiPromise = (async (): Promise<RemoteNoticeWithCode | null> => {
-    try {
-      const resp = await fetchWithTimeout(`${GITHUB_LATEST_RELEASE_API}?t=${ts}`);
-      if (!resp.ok) return null;
-      const rel = (await resp.json()) as {
-        name?: string;
-        tag_name?: string;
-        body?: string;
-        published_at?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string; updated_at?: string }>;
-      };
+  const shouldQueryReleaseApi =
+    forceReleaseApi || ts - lastReleaseApiAttemptAt >= RELEASE_API_COOLDOWN_MS;
 
-      const apkAsset = rel.assets?.find(
-        (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
-      );
-      const assetDl =
-        apkAsset?.browser_download_url && isSafeHttpUrl(apkAsset.browser_download_url)
-          ? apkAsset.browser_download_url
-          : GITHUB_DEFAULT_APK_URL;
-
-      // Primary: read exact structured metadata embedded by CI in the release body
-      const bodyStr = typeof rel.body === 'string' ? rel.body : '';
-      const metaMatch = bodyStr.match(/EDITSAT_META:(\{[\s\S]*?\})\s*-->/);
-      if (metaMatch?.[1]) {
+  const releaseApiPromise = shouldQueryReleaseApi
+    ? (async (): Promise<RemoteNoticeWithCode | null> => {
+        lastReleaseApiAttemptAt = ts;
         try {
-          const parsedMeta = parseUpdateJsonPayload(JSON.parse(metaMatch[1]));
-          if (parsedMeta) {
-            return {
-              ...parsedMeta,
-              downloadUrl: isSafeHttpUrl(parsedMeta.downloadUrl) ? parsedMeta.downloadUrl : assetDl,
-              publishedAt: parsedMeta.publishedAt || apkAsset?.updated_at || rel.published_at || '',
-            };
-          }
-        } catch {
-          // Fall through to title/tag parsing
-        }
-      }
+          const resp = await fetchWithTimeout(`${GITHUB_LATEST_RELEASE_API}?t=${ts}`);
+          if (!resp.ok) return null;
+          const rel = (await resp.json()) as {
+            name?: string;
+            tag_name?: string;
+            body?: string;
+            published_at?: string;
+            assets?: Array<{ name?: string; browser_download_url?: string; updated_at?: string }>;
+          };
 
-      // Fallback: parse version and optional build number from release title/tag
-      const matchSource = `${rel.name || ''} ${rel.tag_name || ''}`;
-      const m = matchSource.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
-      const version = m ? normalizeVersion(m[1]) : '';
-      if (!version) return null;
-      const buildMatch = matchSource.match(/build\s*#?\s*(\d+)/i);
-      const buildId = buildMatch ? parsePositiveInt(buildMatch[1]) : undefined;
-      return {
-        enabled: true,
-        latestVersion: version,
-        buildId,
-        title: 'تحديث جديد متاح',
-        changelog: '',
-        downloadUrl: assetDl,
-        required: false,
-        publishedAt: apkAsset?.updated_at || rel.published_at || '',
-      };
-    } catch {
-      return null;
-    }
-  })();
+          const apkAsset = rel.assets?.find(
+            (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+          );
+          const assetDl =
+            apkAsset?.browser_download_url && isSafeHttpUrl(apkAsset.browser_download_url)
+              ? apkAsset.browser_download_url
+              : GITHUB_DEFAULT_APK_URL;
+
+          // Primary: read exact structured metadata embedded by CI in the release body
+          const bodyStr = typeof rel.body === 'string' ? rel.body : '';
+          const metaMatch = bodyStr.match(/EDITSAT_META:(\{[\s\S]*?\})\s*-->/);
+          if (metaMatch?.[1]) {
+            try {
+              const parsedMeta = parseUpdateJsonPayload(JSON.parse(metaMatch[1]));
+              if (parsedMeta) {
+                return {
+                  ...parsedMeta,
+                  downloadUrl: isSafeHttpUrl(parsedMeta.downloadUrl) ? parsedMeta.downloadUrl : assetDl,
+                  publishedAt: parsedMeta.publishedAt || apkAsset?.updated_at || rel.published_at || '',
+                };
+              }
+            } catch {
+              // Fall through to title/tag parsing
+            }
+          }
+
+          // Fallback: parse version and optional build number from release title/tag
+          const matchSource = `${rel.name || ''} ${rel.tag_name || ''}`;
+          const m = matchSource.match(/v?(\d+\.\d+(?:\.\d+)?)/i);
+          const version = m ? normalizeVersion(m[1]) : '';
+          if (!version) return null;
+          const buildMatch = matchSource.match(/build\s*#?\s*(\d+)/i);
+          const buildId = buildMatch ? parsePositiveInt(buildMatch[1]) : undefined;
+          return {
+            enabled: true,
+            latestVersion: version,
+            buildId,
+            title: 'تحديث جديد متاح',
+            changelog: '',
+            downloadUrl: assetDl,
+            required: false,
+            publishedAt: apkAsset?.updated_at || rel.published_at || '',
+          };
+        } catch {
+          return null;
+        }
+      })()
+    : Promise.resolve(null);
 
   const [releaseNotice, rawNotice] = await Promise.all([releaseApiPromise, rawPromise]);
   const bestPrimary = pickNewerNotice(releaseNotice, rawNotice);
@@ -386,7 +394,7 @@ export const AppUpdateBanner: React.FC = () => {
     }
     try {
       const [ghNotice, srvNotice] = await Promise.all([
-        fetchGitHubAppUpdate(),
+        fetchGitHubAppUpdate(isManual),
         fetchServerAppUpdate(),
       ]);
       if (isMountedRef.current && ghNotice) {

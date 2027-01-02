@@ -220,18 +220,16 @@ jobs:
           echo "ERROR: Failed to publish GitHub Release after 3 attempts."
           exit 1
 
-      - name: One-time cleanup of tracked APK binary from main branch
+      - name: Commit real APK and update.json to APK_DOWNLOAD folder
         shell: bash
         run: |
-          if git ls-files --error-unmatch APK_DOWNLOAD/app-debug.apk >/dev/null 2>&1; then
-            echo "Removing tracked 20MB APK binary from git index to prevent sync warnings..."
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git rm --cached APK_DOWNLOAD/app-debug.apk
-            git commit -m "chore(apk): stop tracking binary APK on main [skip ci]"
-            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
-            git push origin "HEAD:${GITHUB_REF_NAME}" || echo "::warning::Skipped cleanup push; Release is already live."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f APK_DOWNLOAD/app-debug.apk APK_DOWNLOAD/update.json
+          if git diff --cached --quiet; then
+            echo "APK_DOWNLOAD files are already up to date."
           else
-            echo "main branch is already clean (no tracked APK binary)."
+            git commit -m "build(apk): update v${APP_VER} APK and update.json [skip ci]"
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
+            git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
-
